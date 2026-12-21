@@ -1,0 +1,122 @@
+package com.example
+
+import com.example.domain.logic.BookingStateMachine
+import com.example.domain.logic.GroupDiscountCalculator
+import com.example.domain.logic.QuoteDraftHelper
+import com.example.domain.logic.QuoteLineDraft
+import com.example.domain.logic.Validators
+import com.example.domain.model.BookingStatus
+import com.example.domain.model.UserRole
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FlashbookDomainTest {
+
+    @Test
+    fun `happy path quote-required lifecycle succeeds`() {
+        assertTrue(BookingStateMachine.canRolePerform(UserRole.ADMIN, BookingStatus.REQUESTED, BookingStatus.ASSIGNED, true))
+        assertTrue(BookingStateMachine.canRolePerform(UserRole.TECHNICIAN, BookingStatus.ASSIGNED, BookingStatus.INSPECTION, true))
+        assertTrue(BookingStateMachine.canRolePerform(UserRole.TECHNICIAN, BookingStatus.INSPECTION, BookingStatus.QUOTE_SUBMITTED, true))
+        assertTrue(BookingStateMachine.canRolePerform(UserRole.CUSTOMER, BookingStatus.QUOTE_SUBMITTED, BookingStatus.CUSTOMER_APPROVED, true))
+        assertTrue(BookingStateMachine.canRolePerform(UserRole.TECHNICIAN, BookingStatus.CUSTOMER_APPROVED, BookingStatus.SCHEDULED, true))
+        assertTrue(BookingStateMachine.canRolePerform(UserRole.TECHNICIAN, BookingStatus.SCHEDULED, BookingStatus.IN_PROGRESS, true))
+        assertTrue(BookingStateMachine.canRolePerform(UserRole.TECHNICIAN, BookingStatus.IN_PROGRESS, BookingStatus.COMPLETED, true))
+        assertTrue(BookingStateMachine.canRolePerform(UserRole.CUSTOMER, BookingStatus.COMPLETED, BookingStatus.REVIEWED, true))
+    }
+
+    @Test
+    fun `technician cannot skip inspection or customer quote approval`() {
+        assertFalse(BookingStateMachine.canRolePerform(UserRole.TECHNICIAN, BookingStatus.ASSIGNED, BookingStatus.COMPLETED, true))
+        assertFalse(BookingStateMachine.canRolePerform(UserRole.TECHNICIAN, BookingStatus.ASSIGNED, BookingStatus.IN_PROGRESS, true))
+        assertFalse(BookingStateMachine.canRolePerform(UserRole.TECHNICIAN, BookingStatus.ASSIGNED, BookingStatus.SCHEDULED, true))
+        assertFalse(BookingStateMachine.canRolePerform(UserRole.TECHNICIAN, BookingStatus.QUOTE_SUBMITTED, BookingStatus.IN_PROGRESS, true))
+    }
+
+    @Test
+    fun `customer cannot self-assign or mark booking completed`() {
+        assertFalse(BookingStateMachine.canRolePerform(UserRole.CUSTOMER, BookingStatus.REQUESTED, BookingStatus.ASSIGNED, true))
+        assertFalse(BookingStateMachine.canRolePerform(UserRole.CUSTOMER, BookingStatus.IN_PROGRESS, BookingStatus.COMPLETED, true))
+        assertFalse(BookingStateMachine.canRolePerform(UserRole.CUSTOMER, BookingStatus.DISPUTED, BookingStatus.REFUNDED, true))
+    }
+
+    @Test
+    fun `fixed-price package bypasses quote approval safely`() {
+        assertTrue(BookingStateMachine.canRolePerform(UserRole.TECHNICIAN, BookingStatus.ASSIGNED, BookingStatus.SCHEDULED, false))
+        assertFalse(BookingStateMachine.canRolePerform(UserRole.TECHNICIAN, BookingStatus.ASSIGNED, BookingStatus.COMPLETED, false))
+    }
+
+    @Test
+    fun `terminal states cannot transition further`() {
+        listOf(BookingStatus.REVIEWED, BookingStatus.CANCELLED, BookingStatus.REFUNDED).forEach { terminal ->
+            assertTrue(BookingStateMachine.allowedNextStates(UserRole.ADMIN, terminal, true).isEmpty())
+            assertTrue(BookingStateMachine.allowedNextStates(UserRole.CUSTOMER, terminal, true).isEmpty())
+            assertTrue(BookingStateMachine.allowedNextStates(UserRole.TECHNICIAN, terminal, true).isEmpty())
+        }
+    }
+
+    @Test
+    fun `validators enforce Nanded society pincode and booking rules`() {
+        assertNotNull(Validators.validateSociety("A", "Vazirabad", "431601", "50"))
+        assertNotNull(Validators.validateSociety("Godavari Heights", "Vazirabad", "4316", "50"))
+        assertNull(Validators.validateSociety("Godavari Heights", "Vazirabad", "431601", "120"))
+
+        assertNotNull(Validators.validateBookingInput("", "A-402", "Tomorrow 10 AM", "AC warm air"))
+        assertNotNull(Validators.validateBookingInput("soc_1", "A-402", "Tomorrow 10 AM", "bad"))
+        assertNull(Validators.validateBookingInput("soc_1", "A-402", "Tomorrow 10 AM", "AC blowing warm air"))
+    }
+
+    @Test
+    fun `group discount calculator computes totals accurately`() {
+        val totals = GroupDiscountCalculator.compute(subtotal = 2000.0, discountPercent = 20.0)
+        assertEquals(2000.0, totals.subtotal, 0.01)
+        assertEquals(400.0, totals.discountAmount, 0.01)
+        assertEquals(1600.0, totals.finalTotal, 0.01)
+        assertEquals("₹1600", GroupDiscountCalculator.formatInr(totals.finalTotal))
+
+        assertEquals(0.0, GroupDiscountCalculator.effectiveDiscountPercent(3, 5, 20.0), 0.01)
+        assertEquals(20.0, GroupDiscountCalculator.effectiveDiscountPercent(5, 5, 20.0), 0.01)
+    }
+
+    @Test
+    fun `quote draft helper sums only valid lines and computes net technician earnings`() {
+        val lines = listOf(
+            QuoteLineDraft(1, "Coil cleaning", "450"),
+            QuoteLineDraft(2, "R32 gas top-up", "1800"),
+            QuoteLineDraft(3, " ", "500"),
+            QuoteLineDraft(4, "Free check", "-20"),
+        )
+        assertEquals(2250.0, QuoteDraftHelper.totalSubtotal(lines), 0.01)
+        assertTrue(QuoteDraftHelper.hasIncompleteRows(lines))
+        assertEquals(listOf("Coil cleaning - ₹450", "R32 gas top-up - ₹1800"), QuoteDraftHelper.toFirestoreLineItems(lines))
+        assertEquals(1912.5, QuoteDraftHelper.technicianNetEarnings(2250.0, 15.0), 0.01)
+        assertEquals(1000.0, QuoteDraftHelper.technicianNetEarnings(1000.0, -5.0), 0.01)
+        assertEquals(500.0, QuoteDraftHelper.technicianNetEarnings(1000.0, 80.0), 0.01)
+        assertEquals(0.0, QuoteDraftHelper.technicianNetEarnings(Double.NaN, 15.0), 0.01)
+
+        assertEquals("123.45", QuoteDraftHelper.sanitizeAmountInput("123.4.56abc"))
+        assertEquals("0.5", QuoteDraftHelper.sanitizeAmountInput(".5"))
+        assertEquals("₹0", GroupDiscountCalculator.formatInr(Double.NaN))
+        assertEquals("₹0", GroupDiscountCalculator.formatInr(Double.POSITIVE_INFINITY))
+    }
+
+    @Test
+    fun `campaign share message includes society discount and progress`() {
+        val msg = QuoteDraftHelper.buildCampaignShareMessage(
+            title = "Summer AC Drive",
+            societyName = "Godavari Heights",
+            discountPercent = 20,
+            participantCount = 6,
+            targetParticipants = 10,
+            deadlineLabel = "Ends Sunday",
+        )
+        assertTrue(msg.contains("Godavari Heights"))
+        assertTrue(msg.contains("Summer AC Drive"))
+        assertTrue(msg.contains("20% off"))
+        assertTrue(msg.contains("6/10 flats joined"))
+        assertTrue(msg.contains("Ends Sunday"))
+    }
+}

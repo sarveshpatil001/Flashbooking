@@ -1,0 +1,6 @@
+{
+  "name": "Flashbook",
+  "description": "Society-first home services booking platform for Nanded residents, technicians, and administrators.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

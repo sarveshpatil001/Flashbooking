@@ -1,0 +1,324 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated Flashbook user account profile with server-enforced role.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "phone": { "type": "string" },
+        "role": { "type": "string", "enum": ["CUSTOMER", "TECHNICIAN", "ADMIN"] },
+        "activeSocietyId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Set via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "displayName", "email", "role", "createdAt", "updatedAt"]
+    },
+    "Society": {
+      "title": "Society",
+      "description": "Residential housing society in Nanded, Maharashtra.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "area": { "type": "string" },
+        "city": { "type": "string" },
+        "state": { "type": "string" },
+        "pincode": { "type": "string" },
+        "totalFlats": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "area", "city", "state", "pincode", "totalFlats", "active", "createdAt", "updatedAt"]
+    },
+    "SocietyMembership": {
+      "title": "SocietyMembership",
+      "description": "Links a resident user to a housing society with wing and flat number.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "societyId": { "type": "string" },
+        "wing": { "type": "string" },
+        "flatNumber": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "VERIFIED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "societyId", "wing", "flatNumber", "status", "createdAt", "updatedAt"]
+    },
+    "TechnicianProfile": {
+      "title": "TechnicianProfile",
+      "description": "Public non-PII profile for a Flashbook technician.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "specializations": { "type": "array" },
+        "experienceYears": { "type": "integer" },
+        "verified": { "type": "boolean" },
+        "available": { "type": "boolean" },
+        "ratingAvg": { "type": "number" },
+        "completedJobs": { "type": "integer" },
+        "commissionPercent": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "specializations", "experienceYears", "verified", "available", "ratingAvg", "completedJobs", "commissionPercent", "createdAt", "updatedAt"]
+    },
+    "ServiceCategory": {
+      "title": "ServiceCategory",
+      "description": "Home service category such as AC repair, Plumbing, or Electrical.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "iconKey": { "type": "string" },
+        "baseInspectionFee": { "type": "number" },
+        "active": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "description", "iconKey", "baseInspectionFee", "active", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "ServicePackage": {
+      "title": "ServicePackage",
+      "description": "Standardized service package linked to a category.",
+      "type": "object",
+      "properties": {
+        "categoryId": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "basePrice": { "type": "number" },
+        "requiresQuoteApproval": { "type": "boolean" },
+        "estimatedMinutes": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["categoryId", "title", "description", "basePrice", "requiresQuoteApproval", "estimatedMinutes", "active", "createdAt", "updatedAt"]
+    },
+    "Booking": {
+      "title": "Booking",
+      "description": "Service booking lifecycle record.",
+      "type": "object",
+      "properties": {
+        "bookingCode": { "type": "string" },
+        "customerId": { "type": "string" },
+        "societyId": { "type": "string" },
+        "flatNumber": { "type": "string" },
+        "categoryId": { "type": "string" },
+        "packageId": { "type": "string" },
+        "assignedTechnicianId": { "type": "string" },
+        "campaignId": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": [
+            "REQUESTED", "ASSIGNED", "INSPECTION", "QUOTE_SUBMITTED",
+            "CUSTOMER_APPROVED", "SCHEDULED", "IN_PROGRESS", "COMPLETED",
+            "REVIEWED", "CANCELLED", "REJECTED", "REASSIGNMENT_REQUIRED",
+            "DISPUTED", "REFUND_PENDING", "REFUNDED"
+          ]
+        },
+        "preferredSlot": { "type": "string" },
+        "issueSummary": { "type": "string" },
+        "quotedAmount": { "type": "number" },
+        "discountPercent": { "type": "number" },
+        "requiresQuoteApproval": { "type": "boolean" },
+        "paymentStatus": { "type": "string", "enum": ["PENDING", "VERIFIED", "REFUND_PENDING", "REFUNDED"] },
+        "completionNotes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bookingCode", "customerId", "societyId", "flatNumber", "categoryId", "packageId", "status", "preferredSlot", "issueSummary", "discountPercent", "requiresQuoteApproval", "paymentStatus", "createdAt", "updatedAt"]
+    },
+    "BookingAssignment": {
+      "title": "BookingAssignment",
+      "description": "Tracks technician assignment history for a booking.",
+      "type": "object",
+      "properties": {
+        "bookingId": { "type": "string" },
+        "technicianId": { "type": "string" },
+        "assignedByUid": { "type": "string" },
+        "active": { "type": "boolean" },
+        "notes": { "type": "string" },
+        "assignedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bookingId", "technicianId", "assignedByUid", "active", "assignedAt"]
+    },
+    "InspectionReport": {
+      "title": "InspectionReport",
+      "description": "Structured findings recorded by an assigned technician.",
+      "type": "object",
+      "properties": {
+        "bookingId": { "type": "string" },
+        "technicianId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "diagnosis": { "type": "string" },
+        "severity": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
+        "findings": { "type": "array" },
+        "recommendedAction": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bookingId", "technicianId", "customerId", "diagnosis", "severity", "findings", "recommendedAction", "createdAt", "updatedAt"]
+    },
+    "RepairQuote": {
+      "title": "RepairQuote",
+      "description": "Itemized quote submitted for customer approval prior to repair.",
+      "type": "object",
+      "properties": {
+        "bookingId": { "type": "string" },
+        "technicianId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "lineItems": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "finalTotal": { "type": "number" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bookingId", "technicianId", "customerId", "lineItems", "subtotal", "discountAmount", "finalTotal", "status", "createdAt", "updatedAt"]
+    },
+    "GroupBookingCampaign": {
+      "title": "GroupBookingCampaign",
+      "description": "Society-level bulk booking campaign unlocking negotiated discounts.",
+      "type": "object",
+      "properties": {
+        "societyId": { "type": "string" },
+        "categoryId": { "type": "string" },
+        "packageId": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "minParticipants": { "type": "integer" },
+        "targetParticipants": { "type": "integer" },
+        "discountPercent": { "type": "number" },
+        "participantCount": { "type": "integer" },
+        "deadlineLabel": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "LOCKED", "COMPLETED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["societyId", "categoryId", "packageId", "title", "description", "minParticipants", "targetParticipants", "discountPercent", "participantCount", "deadlineLabel", "status", "createdAt", "updatedAt"]
+    },
+    "GroupBookingParticipant": {
+      "title": "GroupBookingParticipant",
+      "description": "Resident participation record keyed deterministically by campaignId_userId.",
+      "type": "object",
+      "properties": {
+        "campaignId": { "type": "string" },
+        "userId": { "type": "string" },
+        "societyId": { "type": "string" },
+        "flatNumber": { "type": "string" },
+        "bookingId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["campaignId", "userId", "societyId", "flatNumber", "createdAt"]
+    },
+    "PaymentRecord": {
+      "title": "PaymentRecord",
+      "description": "Pay-after-service ledger entry without card storage.",
+      "type": "object",
+      "properties": {
+        "bookingId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "technicianId": { "type": "string" },
+        "amount": { "type": "number" },
+        "commissionAmount": { "type": "number" },
+        "mode": { "type": "string", "enum": ["CASH", "UPI_REF"] },
+        "referenceCode": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "VERIFIED", "REFUND_PENDING", "REFUNDED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bookingId", "customerId", "amount", "commissionAmount", "mode", "status", "createdAt", "updatedAt"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Customer rating for a completed booking.",
+      "type": "object",
+      "properties": {
+        "bookingId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "technicianId": { "type": "string" },
+        "rating": { "type": "integer" },
+        "comment": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bookingId", "customerId", "technicianId", "rating", "comment", "createdAt"]
+    },
+    "Complaint": {
+      "title": "Complaint",
+      "description": "Quality-control complaint filed against a booking.",
+      "type": "object",
+      "properties": {
+        "bookingId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "technicianId": { "type": "string" },
+        "category": { "type": "string" },
+        "description": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "UNDER_REVIEW", "RESOLVED"] },
+        "resolutionNotes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bookingId", "customerId", "category", "description", "status", "createdAt", "updatedAt"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "In-app notification scoped strictly to recipientId.",
+      "type": "object",
+      "properties": {
+        "recipientId": { "type": "string" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "type": { "type": "string" },
+        "bookingId": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientId", "title", "message", "type", "read", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only operational and security audit event.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string" },
+        "actorRole": { "type": "string" },
+        "action": { "type": "string" },
+        "entityType": { "type": "string" },
+        "entityId": { "type": "string" },
+        "previousState": { "type": "string" },
+        "newState": { "type": "string" },
+        "summary": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorRole", "action", "entityType", "entityId", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "User profiles with PII restricted to owner or admin." },
+    "/admins/{adminUid}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Admin role grant marker collection." },
+    "/societies/{societyId}": { "schema": { "$ref": "#/entities/Society" }, "description": "Nanded residential societies." },
+    "/society_memberships/{membershipId}": { "schema": { "$ref": "#/entities/SocietyMembership" }, "description": "Resident society memberships keyed by userId_societyId." },
+    "/technician_profiles/{techUid}": { "schema": { "$ref": "#/entities/TechnicianProfile" }, "description": "Public non-PII technician directory profiles." },
+    "/service_categories/{categoryId}": { "schema": { "$ref": "#/entities/ServiceCategory" }, "description": "Home service categories." },
+    "/service_packages/{packageId}": { "schema": { "$ref": "#/entities/ServicePackage" }, "description": "Standardized packages under each category." },
+    "/bookings/{bookingId}": { "schema": { "$ref": "#/entities/Booking" }, "description": "Service bookings isolated by customer, assigned technician, or admin." },
+    "/booking_assignments/{assignmentId}": { "schema": { "$ref": "#/entities/BookingAssignment" }, "description": "Assignment history managed by admins." },
+    "/inspection_reports/{reportId}": { "schema": { "$ref": "#/entities/InspectionReport" }, "description": "Inspection reports visible to customer, assigned technician, or admin." },
+    "/repair_quotes/{quoteId}": { "schema": { "$ref": "#/entities/RepairQuote" }, "description": "Repair quotes visible to customer, assigned technician, or admin." },
+    "/group_booking_campaigns/{campaignId}": { "schema": { "$ref": "#/entities/GroupBookingCampaign" }, "description": "Society-based group booking campaigns." },
+    "/group_booking_participants/{participantId}": { "schema": { "$ref": "#/entities/GroupBookingParticipant" }, "description": "Campaign participant records keyed by campaignId_userId." },
+    "/payments/{paymentId}": { "schema": { "$ref": "#/entities/PaymentRecord" }, "description": "Pay-after-service ledger keyed by bookingId." },
+    "/reviews/{reviewId}": { "schema": { "$ref": "#/entities/Review" }, "description": "Verified reviews keyed by bookingId_customerId." },
+    "/complaints/{complaintId}": { "schema": { "$ref": "#/entities/Complaint" }, "description": "Quality-control complaints isolated to customer or admin." },
+    "/notifications/{notificationId}": { "schema": { "$ref": "#/entities/NotificationItem" }, "description": "In-app notifications scoped to recipientId." },
+    "/audit_logs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Append-only immutable audit log trail." }
+  }
+}

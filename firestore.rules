@@ -1,0 +1,798 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isNonEmptyString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidTimestamp(val) {
+      return val is timestamp && val <= request.time;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.get('email_verified', false) == true &&
+         request.auth.token.get('email', '') == 'sarveshpatil837@gmail.com') ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidRole(role) {
+      return role in ['CUSTOMER', 'TECHNICIAN', 'ADMIN'];
+    }
+
+    function isValidBookingStatus(status) {
+      return status in [
+        'REQUESTED', 'ASSIGNED', 'INSPECTION', 'QUOTE_SUBMITTED',
+        'CUSTOMER_APPROVED', 'SCHEDULED', 'IN_PROGRESS', 'COMPLETED',
+        'REVIEWED', 'CANCELLED', 'REJECTED', 'REASSIGNMENT_REQUIRED',
+        'DISPUTED', 'REFUND_PENDING', 'REFUNDED'
+      ];
+    }
+
+    function isValidPaymentStatus(status) {
+      return status in ['PENDING', 'VERIFIED', 'REFUND_PENDING', 'REFUNDED'];
+    }
+
+    function isValidTransition(prev, next, requiresQuoteApproval) {
+      let allowed = {
+        'REQUESTED': ['ASSIGNED', 'CANCELLED'],
+        'ASSIGNED': requiresQuoteApproval ? ['INSPECTION', 'REASSIGNMENT_REQUIRED', 'CANCELLED'] : ['INSPECTION', 'SCHEDULED', 'REASSIGNMENT_REQUIRED', 'CANCELLED'],
+        'REASSIGNMENT_REQUIRED': ['ASSIGNED', 'CANCELLED'],
+        'INSPECTION': requiresQuoteApproval ? ['QUOTE_SUBMITTED', 'CANCELLED'] : ['QUOTE_SUBMITTED', 'SCHEDULED', 'CANCELLED'],
+        'QUOTE_SUBMITTED': ['CUSTOMER_APPROVED', 'REJECTED', 'CANCELLED'],
+        'REJECTED': ['CANCELLED', 'REASSIGNMENT_REQUIRED'],
+        'CUSTOMER_APPROVED': ['SCHEDULED', 'CANCELLED'],
+        'SCHEDULED': ['IN_PROGRESS', 'REASSIGNMENT_REQUIRED', 'CANCELLED'],
+        'IN_PROGRESS': ['COMPLETED', 'DISPUTED'],
+        'COMPLETED': ['REVIEWED', 'DISPUTED'],
+        'DISPUTED': ['REFUND_PENDING', 'COMPLETED', 'REASSIGNMENT_REQUIRED'],
+        'REFUND_PENDING': ['REFUNDED']
+      };
+      return prev in allowed && next in allowed[prev];
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data) {
+      return isNonEmptyString(data.userId, 1, 128) &&
+             isNonEmptyString(data.displayName, 2, 80) &&
+             isNonEmptyString(data.email, 3, 160) &&
+             isOptionalString(data, 'phone', 20) &&
+             isValidRole(data.role) &&
+             isOptionalString(data, 'activeSocietyId', 128);
+    }
+
+    function isValidSociety(data) {
+      return isNonEmptyString(data.name, 2, 120) &&
+             isNonEmptyString(data.area, 2, 100) &&
+             isNonEmptyString(data.city, 2, 60) &&
+             isNonEmptyString(data.state, 2, 60) &&
+             isNonEmptyString(data.pincode, 6, 6) &&
+             data.totalFlats is int && data.totalFlats >= 1 && data.totalFlats <= 5000 &&
+             data.active is bool;
+    }
+
+    function isValidMembership(data) {
+      return isNonEmptyString(data.userId, 1, 128) &&
+             isValidId(data.societyId) &&
+             isNonEmptyString(data.wing, 1, 20) &&
+             isNonEmptyString(data.flatNumber, 1, 20) &&
+             data.status in ['PENDING', 'VERIFIED'];
+    }
+
+    function isValidTechProfile(data) {
+      return isNonEmptyString(data.userId, 1, 128) &&
+             isNonEmptyString(data.displayName, 2, 80) &&
+             data.specializations is list && data.specializations.size() >= 1 && data.specializations.size() <= 5 &&
+             data.specializations[0] is string &&
+             data.experienceYears is int && data.experienceYears >= 0 && data.experienceYears <= 60 &&
+             data.verified is bool &&
+             data.available is bool &&
+             data.ratingAvg is number && data.ratingAvg >= 0 && data.ratingAvg <= 5 &&
+             data.completedJobs is int && data.completedJobs >= 0 &&
+             data.commissionPercent is number && data.commissionPercent >= 0 && data.commissionPercent <= 50;
+    }
+
+    function isValidCategory(data) {
+      return isNonEmptyString(data.name, 2, 80) &&
+             isNonEmptyString(data.description, 4, 400) &&
+             isNonEmptyString(data.iconKey, 2, 40) &&
+             data.baseInspectionFee is number && data.baseInspectionFee >= 0 && data.baseInspectionFee <= 100000 &&
+             data.active is bool &&
+             data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 100;
+    }
+
+    function isValidPackage(data) {
+      return isValidId(data.categoryId) &&
+             isNonEmptyString(data.title, 2, 100) &&
+             isNonEmptyString(data.description, 4, 500) &&
+             data.basePrice is number && data.basePrice >= 0 && data.basePrice <= 500000 &&
+             data.requiresQuoteApproval is bool &&
+             data.estimatedMinutes is int && data.estimatedMinutes >= 15 && data.estimatedMinutes <= 1440 &&
+             data.active is bool;
+    }
+
+    function isValidBooking(data) {
+      return isNonEmptyString(data.bookingCode, 4, 40) &&
+             isNonEmptyString(data.customerId, 1, 128) &&
+             isValidId(data.societyId) &&
+             isNonEmptyString(data.flatNumber, 1, 30) &&
+             isValidId(data.categoryId) &&
+             isValidId(data.packageId) &&
+             isOptionalString(data, 'assignedTechnicianId', 128) &&
+             isOptionalString(data, 'campaignId', 128) &&
+             isValidBookingStatus(data.status) &&
+             isNonEmptyString(data.preferredSlot, 3, 80) &&
+             isNonEmptyString(data.issueSummary, 5, 1000) &&
+             (!('quotedAmount' in data) || (data.quotedAmount is number && data.quotedAmount >= 0 && data.quotedAmount <= 1000000)) &&
+             data.discountPercent is number && data.discountPercent >= 0 && data.discountPercent <= 60 &&
+             data.requiresQuoteApproval is bool &&
+             isValidPaymentStatus(data.paymentStatus) &&
+             isOptionalString(data, 'completionNotes', 1000);
+    }
+
+    function isValidAssignment(data) {
+      return isValidId(data.bookingId) &&
+             isNonEmptyString(data.technicianId, 1, 128) &&
+             isNonEmptyString(data.assignedByUid, 1, 128) &&
+             data.active is bool &&
+             isOptionalString(data, 'notes', 500);
+    }
+
+    function isValidInspectionReport(data) {
+      return isValidId(data.bookingId) &&
+             isNonEmptyString(data.technicianId, 1, 128) &&
+             isNonEmptyString(data.customerId, 1, 128) &&
+             isNonEmptyString(data.diagnosis, 5, 1000) &&
+             data.severity in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'] &&
+             data.findings is list && data.findings.size() <= 15 &&
+             (data.findings.size() == 0 || data.findings[0] is string) &&
+             isNonEmptyString(data.recommendedAction, 5, 1000);
+    }
+
+    function isValidRepairQuote(data) {
+      return isValidId(data.bookingId) &&
+             isNonEmptyString(data.technicianId, 1, 128) &&
+             isNonEmptyString(data.customerId, 1, 128) &&
+             data.lineItems is list && data.lineItems.size() >= 1 && data.lineItems.size() <= 20 &&
+             data.lineItems[0] is string &&
+             data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 1000000 &&
+             data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= data.subtotal &&
+             data.finalTotal is number && data.finalTotal >= 0 && data.finalTotal <= data.subtotal &&
+             (data.finalTotal + data.discountAmount) >= (data.subtotal - 0.02) &&
+             (data.finalTotal + data.discountAmount) <= (data.subtotal + 0.02) &&
+             data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+             isOptionalString(data, 'notes', 1000);
+    }
+
+    function isValidCampaign(data) {
+      return isValidId(data.societyId) &&
+             isValidId(data.categoryId) &&
+             isValidId(data.packageId) &&
+             isNonEmptyString(data.title, 3, 120) &&
+             isNonEmptyString(data.description, 5, 500) &&
+             data.minParticipants is int && data.minParticipants >= 2 && data.minParticipants <= 500 &&
+             data.targetParticipants is int && data.targetParticipants >= data.minParticipants && data.targetParticipants <= 1000 &&
+             data.discountPercent is number && data.discountPercent >= 1 && data.discountPercent <= 60 &&
+             data.participantCount is int && data.participantCount >= 0 && data.participantCount <= 1000 &&
+             isNonEmptyString(data.deadlineLabel, 2, 60) &&
+             data.status in ['OPEN', 'LOCKED', 'COMPLETED'];
+    }
+
+    function isValidCampaignParticipant(data) {
+      return isValidId(data.campaignId) &&
+             isNonEmptyString(data.userId, 1, 128) &&
+             isValidId(data.societyId) &&
+             isNonEmptyString(data.flatNumber, 1, 30) &&
+             isOptionalString(data, 'bookingId', 128);
+    }
+
+    function isValidPayment(data) {
+      return isValidId(data.bookingId) &&
+             isNonEmptyString(data.customerId, 1, 128) &&
+             isOptionalString(data, 'technicianId', 128) &&
+             data.amount is number && data.amount >= 0 && data.amount <= 1000000 &&
+             data.commissionAmount is number && data.commissionAmount >= 0 && data.commissionAmount <= data.amount &&
+             data.mode in ['CASH', 'UPI_REF'] &&
+             isOptionalString(data, 'referenceCode', 80) &&
+             isValidPaymentStatus(data.status);
+    }
+
+    function isValidReview(data) {
+      return isValidId(data.bookingId) &&
+             isNonEmptyString(data.customerId, 1, 128) &&
+             isNonEmptyString(data.technicianId, 1, 128) &&
+             data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+             isNonEmptyString(data.comment, 3, 600);
+    }
+
+    function isValidComplaint(data) {
+      return isValidId(data.bookingId) &&
+             isNonEmptyString(data.customerId, 1, 128) &&
+             isOptionalString(data, 'technicianId', 128) &&
+             isNonEmptyString(data.category, 2, 80) &&
+             isNonEmptyString(data.description, 5, 1000) &&
+             data.status in ['OPEN', 'UNDER_REVIEW', 'RESOLVED'] &&
+             isOptionalString(data, 'resolutionNotes', 1000);
+    }
+
+    function isValidNotification(data) {
+      return isNonEmptyString(data.recipientId, 1, 128) &&
+             isNonEmptyString(data.title, 2, 120) &&
+             isNonEmptyString(data.message, 2, 500) &&
+             isNonEmptyString(data.type, 2, 40) &&
+             isOptionalString(data, 'bookingId', 128) &&
+             data.read is bool;
+    }
+
+    function isValidAuditLog(data) {
+      return isNonEmptyString(data.actorUid, 1, 128) &&
+             isNonEmptyString(data.actorRole, 2, 30) &&
+             isNonEmptyString(data.action, 2, 80) &&
+             isNonEmptyString(data.entityType, 2, 60) &&
+             isNonEmptyString(data.entityId, 1, 128) &&
+             isOptionalString(data, 'previousState', 80) &&
+             isOptionalString(data, 'newState', 80) &&
+             isNonEmptyString(data.summary, 2, 500);
+    }
+
+    function approxEqual(a, b) {
+      return a >= (b - 0.05) && a <= (b + 0.05);
+    }
+
+    function hasSocietyMembership(uid, societyId) {
+      return exists(/databases/$(database)/documents/society_memberships/$(uid + '_' + societyId));
+    }
+
+    function isValidQuoteForBooking(data, bk) {
+      return approxEqual(data.discountAmount, data.subtotal * bk.discountPercent / 100.0);
+    }
+
+    function isValidCustomerPaymentCreate(data) {
+      let bk = get(/databases/$(database)/documents/bookings/$(data.bookingId)).data;
+      let expectedFromQuote = ('quotedAmount' in bk && bk.quotedAmount > 0)
+        ? approxEqual(data.amount, bk.quotedAmount)
+        : approxEqual(
+            data.amount,
+            get(/databases/$(database)/documents/service_packages/$(bk.packageId)).data.basePrice * (1.0 - bk.discountPercent / 100.0)
+          );
+      let techId = data.get('technicianId', '');
+      return bk.customerId == request.auth.uid &&
+             bk.status in ['COMPLETED', 'REVIEWED'] &&
+             techId == bk.get('assignedTechnicianId', '') &&
+             data.amount > 0 &&
+             expectedFromQuote &&
+             data.commissionAmount == 0;
+    }
+
+    function isAllowedNonAdminAuditLog(data) {
+      let customerActions = ['BOOKING_CREATED', 'STATUS_CHANGED', 'QUOTE_APPROVED', 'QUOTE_REJECTED', 'REVIEW_SUBMITTED', 'COMPLAINT_FILED', 'SOCIETY_JOINED', 'CAMPAIGN_JOINED'];
+      let techActions = ['STATUS_CHANGED', 'INSPECTION_SUBMITTED', 'QUOTE_SUBMITTED'];
+      let hasUserDoc = exists(/databases/$(database)/documents/users/$(request.auth.uid));
+      let userRole = hasUserDoc ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role : 'CUSTOMER';
+      return (data.actorRole == 'CUSTOMER' && data.action in customerActions) ||
+             (data.actorRole == 'TECHNICIAN' && userRole == 'TECHNICIAN' && data.action in techActions);
+    }
+
+    // --- Collections ---
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().email == request.auth.token.get('email', '') &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'email', 'role', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'phone', 'role', 'activeSocietyId', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       (incoming().role == 'CUSTOMER' || (isAdmin() && incoming().role == 'ADMIN'));
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) && (
+                         (request.auth.uid == userId &&
+                          incoming().role == existing().role &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'activeSocietyId', 'updatedAt'])) ||
+                         (isAdmin() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'activeSocietyId', 'role', 'updatedAt']))
+                       );
+
+      allow delete: if isAdmin();
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && (request.auth.uid == adminUid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(adminUid) &&
+                               incoming().keys().hasAll(['grantedByUid', 'createdAt']) &&
+                               incoming().keys().hasOnly(['grantedByUid', 'createdAt']) &&
+                               incoming().grantedByUid == request.auth.uid &&
+                               isValidTimestamp(incoming().createdAt);
+      allow delete: if isAdmin() && isValidId(adminUid);
+    }
+
+    match /societies/{societyId} {
+      allow get: if isSignedIn() && isValidId(societyId);
+      allow list: if isSignedIn();
+      allow create: if isAdmin() && isValidId(societyId) && isValidSociety(incoming()) &&
+                       incoming().keys().hasAll(['name', 'area', 'city', 'state', 'pincode', 'totalFlats', 'active', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['name', 'area', 'city', 'state', 'pincode', 'totalFlats', 'active', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
+      allow update: if isAdmin() && isValidId(societyId) && isValidSociety(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'area', 'city', 'state', 'pincode', 'totalFlats', 'active', 'updatedAt']);
+      allow delete: if isAdmin();
+    }
+
+    match /society_memberships/{membershipId} {
+      allow get: if isSignedIn() && isValidId(membershipId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(membershipId) && isValidMembership(incoming()) &&
+                       incoming().userId == request.auth.uid &&
+                       membershipId == request.auth.uid + '_' + incoming().societyId &&
+                       incoming().status == 'PENDING' &&
+                       incoming().keys().hasAll(['userId', 'societyId', 'wing', 'flatNumber', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'societyId', 'wing', 'flatNumber', 'status', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt) &&
+                       exists(/databases/$(database)/documents/societies/$(incoming().societyId));
+      allow update: if isSignedIn() && isValidId(membershipId) && isValidMembership(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().societyId == existing().societyId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) && (
+                         (existing().userId == request.auth.uid &&
+                          incoming().status == existing().status &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['wing', 'flatNumber', 'updatedAt'])) ||
+                         (isAdmin() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['wing', 'flatNumber', 'status', 'updatedAt']))
+                       );
+      allow delete: if isSignedIn() && isValidId(membershipId) && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    match /technician_profiles/{techUid} {
+      allow get: if isSignedIn() && isValidId(techUid) && (request.auth.uid == techUid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isAdmin() && isValidId(techUid) && isValidTechProfile(incoming()) &&
+                       incoming().userId == techUid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'specializations', 'experienceYears', 'verified', 'available', 'ratingAvg', 'completedJobs', 'commissionPercent', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'specializations', 'experienceYears', 'verified', 'available', 'ratingAvg', 'completedJobs', 'commissionPercent', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
+      allow update: if isSignedIn() && isValidId(techUid) && isValidTechProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) && (
+                         (request.auth.uid == techUid &&
+                          incoming().verified == existing().verified &&
+                          incoming().ratingAvg == existing().ratingAvg &&
+                          incoming().completedJobs == existing().completedJobs &&
+                          incoming().commissionPercent == existing().commissionPercent &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'specializations', 'experienceYears', 'available', 'updatedAt'])) ||
+                         (isAdmin() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'specializations', 'experienceYears', 'verified', 'available', 'ratingAvg', 'completedJobs', 'commissionPercent', 'updatedAt']))
+                       );
+      allow delete: if isAdmin();
+    }
+
+    match /service_categories/{categoryId} {
+      allow get: if isSignedIn() && isValidId(categoryId);
+      allow list: if isSignedIn();
+      allow create: if isAdmin() && isValidId(categoryId) && isValidCategory(incoming()) &&
+                       incoming().keys().hasAll(['name', 'description', 'iconKey', 'baseInspectionFee', 'active', 'sortOrder', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['name', 'description', 'iconKey', 'baseInspectionFee', 'active', 'sortOrder', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
+      allow update: if isAdmin() && isValidId(categoryId) && isValidCategory(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'iconKey', 'baseInspectionFee', 'active', 'sortOrder', 'updatedAt']);
+      allow delete: if isAdmin();
+    }
+
+    match /service_packages/{packageId} {
+      allow get: if isSignedIn() && isValidId(packageId);
+      allow list: if isSignedIn();
+      allow create: if isAdmin() && isValidId(packageId) && isValidPackage(incoming()) &&
+                       incoming().keys().hasAll(['categoryId', 'title', 'description', 'basePrice', 'requiresQuoteApproval', 'estimatedMinutes', 'active', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['categoryId', 'title', 'description', 'basePrice', 'requiresQuoteApproval', 'estimatedMinutes', 'active', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
+      allow update: if isAdmin() && isValidId(packageId) && isValidPackage(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['categoryId', 'title', 'description', 'basePrice', 'requiresQuoteApproval', 'estimatedMinutes', 'active', 'updatedAt']);
+      allow delete: if isAdmin();
+    }
+
+    match /bookings/{bookingId} {
+      allow get: if isSignedIn() && isValidId(bookingId) && (
+        existing().customerId == request.auth.uid ||
+        existing().get('assignedTechnicianId', '') == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().customerId == request.auth.uid ||
+        existing().assignedTechnicianId == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isSignedIn() && isValidId(bookingId) && isValidBooking(incoming()) &&
+                       incoming().customerId == request.auth.uid &&
+                       incoming().status == 'REQUESTED' &&
+                       incoming().paymentStatus == 'PENDING' &&
+                       !('assignedTechnicianId' in incoming()) &&
+                       !('quotedAmount' in incoming()) &&
+                       incoming().keys().hasAll(['bookingCode', 'customerId', 'societyId', 'flatNumber', 'categoryId', 'packageId', 'status', 'preferredSlot', 'issueSummary', 'discountPercent', 'requiresQuoteApproval', 'paymentStatus', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['bookingCode', 'customerId', 'societyId', 'flatNumber', 'categoryId', 'packageId', 'campaignId', 'status', 'preferredSlot', 'issueSummary', 'discountPercent', 'requiresQuoteApproval', 'paymentStatus', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt) &&
+                       get(/databases/$(database)/documents/societies/$(incoming().societyId)).data.active == true &&
+                       get(/databases/$(database)/documents/service_categories/$(incoming().categoryId)).data.active == true &&
+                       get(/databases/$(database)/documents/service_packages/$(incoming().packageId)).data.active == true &&
+                       get(/databases/$(database)/documents/service_packages/$(incoming().packageId)).data.categoryId == incoming().categoryId &&
+                       get(/databases/$(database)/documents/service_packages/$(incoming().packageId)).data.requiresQuoteApproval == incoming().requiresQuoteApproval &&
+                       (
+                         (!('campaignId' in incoming()) && incoming().discountPercent == 0) ||
+                         (
+                           'campaignId' in incoming() &&
+                           isValidId(incoming().campaignId) &&
+                           get(/databases/$(database)/documents/group_booking_campaigns/$(incoming().campaignId)).data.societyId == incoming().societyId &&
+                           get(/databases/$(database)/documents/group_booking_campaigns/$(incoming().campaignId)).data.categoryId == incoming().categoryId &&
+                           get(/databases/$(database)/documents/group_booking_campaigns/$(incoming().campaignId)).data.packageId == incoming().packageId &&
+                           (
+                             incoming().discountPercent == 0 ||
+                             (
+                               exists(/databases/$(database)/documents/group_booking_participants/$(incoming().campaignId + '_' + request.auth.uid)) &&
+                               get(/databases/$(database)/documents/group_booking_campaigns/$(incoming().campaignId)).data.status in ['OPEN', 'LOCKED'] &&
+                               get(/databases/$(database)/documents/group_booking_campaigns/$(incoming().campaignId)).data.participantCount >=
+                                 get(/databases/$(database)/documents/group_booking_campaigns/$(incoming().campaignId)).data.minParticipants &&
+                               incoming().discountPercent ==
+                                 get(/databases/$(database)/documents/group_booking_campaigns/$(incoming().campaignId)).data.discountPercent
+                             )
+                           )
+                         )
+                       );
+
+      // Admin full lifecycle override (still schema-validated)
+      allow update: if isAdmin() &&
+                       isValidId(bookingId) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidBooking(incoming()) &&
+                       incoming().bookingCode == existing().bookingCode &&
+                       incoming().customerId == existing().customerId &&
+                       incoming().societyId == existing().societyId &&
+                       incoming().categoryId == existing().categoryId &&
+                       incoming().packageId == existing().packageId &&
+                       incoming().requiresQuoteApproval == existing().requiresQuoteApproval &&
+                       incoming().createdAt == existing().createdAt;
+
+      // Customer role-gated transitions
+      allow update: if isSignedIn() &&
+                       existing().customerId == request.auth.uid &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                       isValidTransition(existing().status, incoming().status, existing().requiresQuoteApproval) &&
+                       (
+                         (incoming().status == 'CANCELLED' && !(existing().status in ['SCHEDULED', 'REASSIGNMENT_REQUIRED'])) ||
+                         incoming().status in ['REVIEWED', 'DISPUTED'] ||
+                         (existing().status == 'QUOTE_SUBMITTED' &&
+                          incoming().status in ['CUSTOMER_APPROVED', 'REJECTED'] &&
+                          getAfter(/databases/$(database)/documents/repair_quotes/$(bookingId)).data.status ==
+                            (incoming().status == 'CUSTOMER_APPROVED' ? 'APPROVED' : 'REJECTED'))
+                       );
+
+      // Assigned technician role-gated transitions
+      allow update: if isSignedIn() &&
+                       existing().get('assignedTechnicianId', '') == request.auth.uid &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidTransition(existing().status, incoming().status, existing().requiresQuoteApproval) &&
+                       (
+                         (incoming().status in ['INSPECTION', 'SCHEDULED', 'IN_PROGRESS'] &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                         (incoming().status == 'QUOTE_SUBMITTED' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'quotedAmount', 'updatedAt']) &&
+                          incoming().quotedAmount is number && incoming().quotedAmount >= 0 && incoming().quotedAmount <= 1000000 &&
+                          existsAfter(/databases/$(database)/documents/repair_quotes/$(bookingId)) &&
+                          approxEqual(incoming().quotedAmount, getAfter(/databases/$(database)/documents/repair_quotes/$(bookingId)).data.finalTotal)) ||
+                         (incoming().status == 'COMPLETED' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'completionNotes', 'updatedAt']) &&
+                          isOptionalString(incoming(), 'completionNotes', 1000))
+                       );
+
+      allow delete: if isAdmin();
+    }
+
+    match /booking_assignments/{assignmentId} {
+      allow get: if isSignedIn() && isValidId(assignmentId) && (existing().technicianId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().technicianId == request.auth.uid || isAdmin());
+      allow create: if isAdmin() && isValidId(assignmentId) && isValidAssignment(incoming()) &&
+                       incoming().keys().hasAll(['bookingId', 'technicianId', 'assignedByUid', 'active', 'assignedAt']) &&
+                       incoming().keys().hasOnly(['bookingId', 'technicianId', 'assignedByUid', 'active', 'notes', 'assignedAt']) &&
+                       isValidTimestamp(incoming().assignedAt);
+      allow update: if isAdmin() && isValidId(assignmentId) && isValidAssignment(incoming()) &&
+                       incoming().assignedAt == existing().assignedAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['active', 'notes']);
+      allow delete: if isAdmin();
+    }
+
+    match /inspection_reports/{reportId} {
+      allow get: if isSignedIn() && isValidId(reportId) && (
+        existing().customerId == request.auth.uid ||
+        existing().technicianId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().customerId == request.auth.uid ||
+        existing().technicianId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && isValidId(reportId) && isValidInspectionReport(incoming()) &&
+                       incoming().keys().hasAll(['bookingId', 'technicianId', 'customerId', 'diagnosis', 'severity', 'findings', 'recommendedAction', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['bookingId', 'technicianId', 'customerId', 'diagnosis', 'severity', 'findings', 'recommendedAction', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt) &&
+                       (
+                         isAdmin() ||
+                         (reportId == incoming().bookingId &&
+                          incoming().technicianId == request.auth.uid &&
+                          get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.get('assignedTechnicianId', '') == request.auth.uid &&
+                          get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.customerId == incoming().customerId &&
+                          get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.status == 'INSPECTION')
+                       );
+      allow update: if isSignedIn() && isValidId(reportId) && isValidInspectionReport(incoming()) &&
+                       incoming().bookingId == existing().bookingId &&
+                       incoming().technicianId == existing().technicianId &&
+                       incoming().customerId == existing().customerId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       (isAdmin() || (
+                         existing().technicianId == request.auth.uid &&
+                         get(/databases/$(database)/documents/bookings/$(existing().bookingId)).data.get('assignedTechnicianId', '') == request.auth.uid &&
+                         get(/databases/$(database)/documents/bookings/$(existing().bookingId)).data.status == 'INSPECTION'
+                       )) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['diagnosis', 'severity', 'findings', 'recommendedAction', 'updatedAt']);
+      allow delete: if isAdmin();
+    }
+
+    match /repair_quotes/{quoteId} {
+      allow get: if isSignedIn() && isValidId(quoteId) && (
+        existing().customerId == request.auth.uid ||
+        existing().technicianId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().customerId == request.auth.uid ||
+        existing().technicianId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && isValidId(quoteId) && isValidRepairQuote(incoming()) &&
+                       incoming().status == 'PENDING' &&
+                       incoming().keys().hasAll(['bookingId', 'technicianId', 'customerId', 'lineItems', 'subtotal', 'discountAmount', 'finalTotal', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['bookingId', 'technicianId', 'customerId', 'lineItems', 'subtotal', 'discountAmount', 'finalTotal', 'status', 'notes', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt) &&
+                       (
+                         isAdmin() ||
+                         (quoteId == incoming().bookingId &&
+                          incoming().technicianId == request.auth.uid &&
+                          get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.get('assignedTechnicianId', '') == request.auth.uid &&
+                          get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.customerId == incoming().customerId &&
+                          get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.status == 'INSPECTION' &&
+                          isValidQuoteForBooking(incoming(), get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data))
+                       );
+      allow update: if isSignedIn() && isValidId(quoteId) && isValidRepairQuote(incoming()) &&
+                       incoming().bookingId == existing().bookingId &&
+                       incoming().technicianId == existing().technicianId &&
+                       incoming().customerId == existing().customerId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) && (
+                         isAdmin() ||
+                         (existing().customerId == request.auth.uid &&
+                          existing().status == 'PENDING' &&
+                          incoming().status in ['APPROVED', 'REJECTED'] &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                          getAfter(/databases/$(database)/documents/bookings/$(existing().bookingId)).data.status ==
+                            (incoming().status == 'APPROVED' ? 'CUSTOMER_APPROVED' : 'REJECTED')) ||
+                         (existing().technicianId == request.auth.uid &&
+                          existing().status == 'PENDING' &&
+                          incoming().status == 'PENDING' &&
+                          get(/databases/$(database)/documents/bookings/$(existing().bookingId)).data.get('assignedTechnicianId', '') == request.auth.uid &&
+                          get(/databases/$(database)/documents/bookings/$(existing().bookingId)).data.status == 'INSPECTION' &&
+                          isValidQuoteForBooking(incoming(), get(/databases/$(database)/documents/bookings/$(existing().bookingId)).data) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['lineItems', 'subtotal', 'discountAmount', 'finalTotal', 'notes', 'updatedAt']))
+                       );
+      allow delete: if isAdmin();
+    }
+
+    match /group_booking_campaigns/{campaignId} {
+      allow get: if isSignedIn() && isValidId(campaignId);
+      allow list: if isSignedIn();
+      allow create: if isAdmin() && isValidId(campaignId) && isValidCampaign(incoming()) &&
+                       incoming().keys().hasAll(['societyId', 'categoryId', 'packageId', 'title', 'description', 'minParticipants', 'targetParticipants', 'discountPercent', 'participantCount', 'deadlineLabel', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['societyId', 'categoryId', 'packageId', 'title', 'description', 'minParticipants', 'targetParticipants', 'discountPercent', 'participantCount', 'deadlineLabel', 'status', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
+      allow update: if isSignedIn() && isValidId(campaignId) && isValidCampaign(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) && (
+                         isAdmin() ||
+                         (existing().status == 'OPEN' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['participantCount', 'updatedAt']) && (
+                            (incoming().participantCount == existing().participantCount + 1 &&
+                             !exists(/databases/$(database)/documents/group_booking_participants/$(campaignId + '_' + request.auth.uid)) &&
+                             existsAfter(/databases/$(database)/documents/group_booking_participants/$(campaignId + '_' + request.auth.uid))) ||
+                            (incoming().participantCount == existing().participantCount - 1 &&
+                             exists(/databases/$(database)/documents/group_booking_participants/$(campaignId + '_' + request.auth.uid)) &&
+                             !existsAfter(/databases/$(database)/documents/group_booking_participants/$(campaignId + '_' + request.auth.uid)))
+                          ))
+                       );
+      allow delete: if isAdmin();
+    }
+
+    match /group_booking_participants/{participantId} {
+      allow get: if isSignedIn() && isValidId(participantId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(participantId) && isValidCampaignParticipant(incoming()) &&
+                       incoming().userId == request.auth.uid &&
+                       participantId == incoming().campaignId + '_' + request.auth.uid &&
+                       incoming().keys().hasAll(['campaignId', 'userId', 'societyId', 'flatNumber', 'createdAt']) &&
+                       incoming().keys().hasOnly(['campaignId', 'userId', 'societyId', 'flatNumber', 'bookingId', 'createdAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       exists(/databases/$(database)/documents/group_booking_campaigns/$(incoming().campaignId)) &&
+                       get(/databases/$(database)/documents/group_booking_campaigns/$(incoming().campaignId)).data.status == 'OPEN' &&
+                       get(/databases/$(database)/documents/group_booking_campaigns/$(incoming().campaignId)).data.societyId == incoming().societyId &&
+                       hasSocietyMembership(request.auth.uid, incoming().societyId) &&
+                       getAfter(/databases/$(database)/documents/group_booking_campaigns/$(incoming().campaignId)).data.participantCount ==
+                         get(/databases/$(database)/documents/group_booking_campaigns/$(incoming().campaignId)).data.participantCount + 1;
+      allow delete: if isSignedIn() && isValidId(participantId) && (
+        isAdmin() ||
+        (existing().userId == request.auth.uid &&
+         get(/databases/$(database)/documents/group_booking_campaigns/$(existing().campaignId)).data.status == 'OPEN' &&
+         getAfter(/databases/$(database)/documents/group_booking_campaigns/$(existing().campaignId)).data.participantCount ==
+           get(/databases/$(database)/documents/group_booking_campaigns/$(existing().campaignId)).data.participantCount - 1)
+      );
+    }
+
+    match /payments/{paymentId} {
+      allow get: if isSignedIn() && isValidId(paymentId) && (
+        existing().customerId == request.auth.uid ||
+        existing().get('technicianId', '') == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().customerId == request.auth.uid ||
+        existing().technicianId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && isValidId(paymentId) && isValidPayment(incoming()) &&
+                       paymentId == incoming().bookingId &&
+                       incoming().status == 'PENDING' &&
+                       incoming().keys().hasAll(['bookingId', 'customerId', 'amount', 'commissionAmount', 'mode', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['bookingId', 'customerId', 'technicianId', 'amount', 'commissionAmount', 'mode', 'referenceCode', 'status', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt) &&
+                       (
+                         isAdmin() ||
+                         (incoming().customerId == request.auth.uid &&
+                          isValidCustomerPaymentCreate(incoming()))
+                       );
+      allow update: if isSignedIn() && isValidId(paymentId) && isValidPayment(incoming()) &&
+                       incoming().bookingId == existing().bookingId &&
+                       incoming().customerId == existing().customerId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) && (
+                         isAdmin() ||
+                         (existing().customerId == request.auth.uid &&
+                          existing().status == 'PENDING' &&
+                          incoming().status == 'PENDING' &&
+                          incoming().amount == existing().amount &&
+                          incoming().commissionAmount == existing().commissionAmount &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['mode', 'referenceCode', 'updatedAt']))
+                       );
+      allow delete: if isAdmin();
+    }
+
+    match /reviews/{reviewId} {
+      allow get: if isSignedIn() && isValidId(reviewId);
+      allow list: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(reviewId) && isValidReview(incoming()) &&
+                       incoming().customerId == request.auth.uid &&
+                       reviewId == incoming().bookingId + '_' + request.auth.uid &&
+                       incoming().keys().hasAll(['bookingId', 'customerId', 'technicianId', 'rating', 'comment', 'createdAt']) &&
+                       incoming().keys().hasOnly(['bookingId', 'customerId', 'technicianId', 'rating', 'comment', 'createdAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.customerId == request.auth.uid &&
+                       get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.status in ['COMPLETED', 'REVIEWED'] &&
+                       get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.get('assignedTechnicianId', '') != '' &&
+                       incoming().technicianId == get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.get('assignedTechnicianId', '');
+      allow update, delete: if isAdmin();
+    }
+
+    match /complaints/{complaintId} {
+      allow get: if isSignedIn() && isValidId(complaintId) && (existing().customerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().customerId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(complaintId) && isValidComplaint(incoming()) &&
+                       incoming().customerId == request.auth.uid &&
+                       incoming().status == 'OPEN' &&
+                       incoming().keys().hasAll(['bookingId', 'customerId', 'category', 'description', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['bookingId', 'customerId', 'technicianId', 'category', 'description', 'status', 'resolutionNotes', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt) &&
+                       get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.customerId == request.auth.uid &&
+                       incoming().get('technicianId', '') == get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.get('assignedTechnicianId', '');
+      allow update: if isAdmin() && isValidId(complaintId) && isValidComplaint(incoming()) &&
+                       incoming().bookingId == existing().bookingId &&
+                       incoming().customerId == existing().customerId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolutionNotes', 'updatedAt']);
+      allow delete: if isAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isSignedIn() && isValidId(notificationId) && (existing().recipientId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().recipientId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(notificationId) && isValidNotification(incoming()) &&
+                       incoming().read == false &&
+                       incoming().keys().hasAll(['recipientId', 'title', 'message', 'type', 'read', 'createdAt']) &&
+                       incoming().keys().hasOnly(['recipientId', 'title', 'message', 'type', 'bookingId', 'read', 'createdAt']) &&
+                       isValidTimestamp(incoming().createdAt) && (
+                         isAdmin() ||
+                         incoming().recipientId == request.auth.uid ||
+                         ('bookingId' in incoming() &&
+                          isValidId(incoming().bookingId) &&
+                          (get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.customerId == request.auth.uid ||
+                           get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.get('assignedTechnicianId', '') == request.auth.uid) &&
+                          (incoming().recipientId == get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.customerId ||
+                           (get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.get('assignedTechnicianId', '') != '' &&
+                            incoming().recipientId == get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.get('assignedTechnicianId', ''))))
+                       );
+      allow update: if isSignedIn() && isValidId(notificationId) && isValidNotification(incoming()) &&
+                       existing().recipientId == request.auth.uid &&
+                       incoming().recipientId == existing().recipientId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isSignedIn() && isValidId(notificationId) && (existing().recipientId == request.auth.uid || isAdmin());
+    }
+
+    match /audit_logs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(logId) && isValidAuditLog(incoming()) &&
+                       incoming().actorUid == request.auth.uid &&
+                       incoming().keys().hasAll(['actorUid', 'actorRole', 'action', 'entityType', 'entityId', 'summary', 'createdAt']) &&
+                       incoming().keys().hasOnly(['actorUid', 'actorRole', 'action', 'entityType', 'entityId', 'previousState', 'newState', 'summary', 'createdAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       (isAdmin() || isAllowedNonAdminAuditLog(incoming()));
+      allow update, delete: if false;
+    }
+  }
+}
