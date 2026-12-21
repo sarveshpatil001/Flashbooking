@@ -1187,4 +1187,102 @@ test("Technician profiles hide internal commissionPercent from customers and oth
   );
 });
 
+test("Deterministic complaint IDs block spam and activeSocietyId must reference a real society", async () => {
+  await seedCatalog();
+  const ts = pastDate(5000);
+  const alice = testEnv.authenticatedContext(CUSTOMER_UID, {
+    email: "alice@example.com",
+    email_verified: true,
+  }).firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(CUSTOMER_UID).set({
+      userId: CUSTOMER_UID,
+      displayName: "Alice Kulkarni",
+      email: "alice@example.com",
+      role: "CUSTOMER",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("bookings").doc("bk_comp").set({
+      bookingCode: "FB-2026-7777",
+      customerId: CUSTOMER_UID,
+      societyId: "soc_vazirabad",
+      flatNumber: "A-202",
+      categoryId: "cat_ac",
+      packageId: "pkg_ac_inspect",
+      assignedTechnicianId: TECH_UID,
+      status: "COMPLETED",
+      preferredSlot: "Sunday 11 AM",
+      issueSummary: "AC service completed",
+      discountPercent: 0,
+      requiresQuoteApproval: true,
+      paymentStatus: "PENDING",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  // Arbitrary non-existent activeSocietyId is rejected
+  await assertFails(
+    alice.collection("users").doc(CUSTOMER_UID).update({
+      activeSocietyId: "soc_nonexistent",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Real activeSocietyId succeeds
+  await assertSucceeds(
+    alice.collection("users").doc(CUSTOMER_UID).update({
+      activeSocietyId: "soc_vazirabad",
+      updatedAt: pastDate(900),
+    })
+  );
+
+  // Random complaint ID (even with valid tech) is rejected to prevent spam
+  await assertFails(
+    alice.collection("complaints").doc("comp_spam_1").set({
+      bookingId: "bk_comp",
+      customerId: CUSTOMER_UID,
+      technicianId: TECH_UID,
+      category: "Delay",
+      description: "Spam complaint with random ID",
+      status: "OPEN",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Deterministic bookingId_uid complaint succeeds once
+  const detId = "bk_comp_" + CUSTOMER_UID;
+  await assertSucceeds(
+    alice.collection("complaints").doc(detId).set({
+      bookingId: "bk_comp",
+      customerId: CUSTOMER_UID,
+      technicianId: TECH_UID,
+      category: "Delay",
+      description: "Technician arrived 40 minutes late",
+      status: "OPEN",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Overwriting/updating existing complaint by customer is rejected
+  await assertFails(
+    alice.collection("complaints").doc(detId).set({
+      bookingId: "bk_comp",
+      customerId: CUSTOMER_UID,
+      technicianId: TECH_UID,
+      category: "Delay",
+      description: "Attempting duplicate overwrite",
+      status: "OPEN",
+      createdAt: ts,
+      updatedAt: pastDate(200),
+    })
+  );
+});
+
+
 

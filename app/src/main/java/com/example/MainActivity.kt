@@ -10,6 +10,7 @@ import com.example.ui.theme.FlashbookTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.decorView.filterTouchesWhenObscured = true
         enableEdgeToEdge()
         setContent {
             FlashbookTheme {

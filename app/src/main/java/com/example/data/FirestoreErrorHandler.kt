@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.util.Log
+import com.example.BuildConfig
 import com.example.R
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -50,7 +51,11 @@ fun handleFirestoreError(
 
         JSONObject().apply {
             put("code", code)
-            put("error", rootError.message ?: rootError.javaClass.simpleName)
+            if (BuildConfig.DEBUG) {
+                put("error", rootError.message ?: rootError.javaClass.simpleName)
+            } else {
+                put("error", rootError.javaClass.simpleName)
+            }
             put("operationType", operationType.value)
             put("path", path?.substringBefore("?").orEmpty())
             put("authInfo", authInfoJson)
@@ -70,6 +75,7 @@ fun friendlyErrorMessage(error: Throwable?, fallback: String = "Something went w
             .firstOrNull()
     }
     val raw = (firestoreError ?: error)?.message.orEmpty()
+    val isUserValidationError = error is IllegalArgumentException || error is IllegalStateException
     return when {
         raw.contains("PERMISSION_DENIED", ignoreCase = true) ->
             "You do not have permission for this action."
@@ -77,7 +83,7 @@ fun friendlyErrorMessage(error: Throwable?, fallback: String = "Something went w
             "Service temporarily unavailable. Check your connection and retry."
         raw.contains("Quota exceeded", ignoreCase = true) ->
             "Daily database quota reached. Please try again tomorrow."
-        raw.isNotBlank() && firestoreError == null -> raw
+        raw.isNotBlank() && firestoreError == null && isUserValidationError -> raw
         else -> fallback
     }
 }

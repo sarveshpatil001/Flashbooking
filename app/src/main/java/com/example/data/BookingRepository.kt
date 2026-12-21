@@ -631,12 +631,17 @@ class BookingRepository(
     }
 
     suspend fun submitComplaint(booking: Booking, category: String, description: String): Result<Unit> {
-        val path = "complaints"
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Please sign in with Google to continue."))
+        val complaintId = "${booking.id}_$uid"
+        val path = "complaints/$complaintId"
         return try {
-            val uid = requireUserId()
             val err = Validators.validateComplaint(category, description)
             require(err == null) { err ?: "Invalid complaint." }
-            val ref = db.collection(path).document()
+            val ref = db.collection("complaints").document(complaintId)
+            val existing = ref.get().await()
+            if (existing.exists()) {
+                return Result.failure(IllegalStateException("A complaint is already open for this booking."))
+            }
             val payload = mutableMapOf<String, Any>(
                 "bookingId" to booking.id,
                 "customerId" to uid,
@@ -648,7 +653,7 @@ class BookingRepository(
             )
             if (booking.assignedTechnicianId.isNotBlank()) payload["technicianId"] = booking.assignedTechnicianId
             ref.set(payload).await()
-            catalogRepository.writeAuditLog(uid, UserRole.CUSTOMER.name, "COMPLAINT_FILED", "Complaint", ref.id, "", ComplaintStatus.OPEN.name, "Complaint filed for ${booking.bookingCode}")
+            catalogRepository.writeAuditLog(uid, UserRole.CUSTOMER.name, "COMPLAINT_FILED", "Complaint", complaintId, "", ComplaintStatus.OPEN.name, "Complaint filed for ${booking.bookingCode}")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

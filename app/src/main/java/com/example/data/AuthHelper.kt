@@ -9,6 +9,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import com.example.BuildConfig
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -114,13 +115,14 @@ fun onGoogleSignInClicked(
                 onAuthError("Unexpected credential type received.")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
+            if (BuildConfig.DEBUG) Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}")
             onAuthCancelled()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign-in failed. Please try again.")
+            if (BuildConfig.DEBUG) Log.e("Auth", "Google Sign-In failed", e)
+            else Log.e("Auth", "Google Sign-In failed: ${e.javaClass.simpleName}")
+            onAuthError("Sign-in failed. Please try again.")
         }
     }
 }
@@ -135,7 +137,7 @@ fun signOutUser(
             try {
                 credentialManager.clearCredentialState(ClearCredentialStateRequest())
             } catch (e: Exception) {
-                Log.w("Auth", "Failed to clear credential state: ${e.message}")
+                if (BuildConfig.DEBUG) Log.w("Auth", "Failed to clear credential state: ${e.message}")
             } finally {
                 Firebase.auth.signOut()
                 onSignOutComplete()

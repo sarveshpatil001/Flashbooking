@@ -325,7 +325,10 @@ service cloud.firestore {
                        isValidUserProfile(incoming()) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       isValidTimestamp(incoming().updatedAt) && (
+                       isValidTimestamp(incoming().updatedAt) &&
+                       (!('activeSocietyId' in incoming().diff(existing()).affectedKeys()) ||
+                        incoming().activeSocietyId == '' ||
+                        exists(/databases/$(database)/documents/societies/$(incoming().activeSocietyId))) && (
                          (request.auth.uid == userId &&
                           incoming().role == existing().role &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'activeSocietyId', 'updatedAt'])) ||
@@ -742,6 +745,7 @@ service cloud.firestore {
       allow list: if isSignedIn() && (existing().customerId == request.auth.uid || isAdmin());
       allow create: if isSignedIn() && isValidId(complaintId) && isValidComplaint(incoming()) &&
                        incoming().customerId == request.auth.uid &&
+                       complaintId == incoming().bookingId + '_' + request.auth.uid &&
                        incoming().status == 'OPEN' &&
                        incoming().keys().hasAll(['bookingId', 'customerId', 'category', 'description', 'status', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['bookingId', 'customerId', 'technicianId', 'category', 'description', 'status', 'resolutionNotes', 'createdAt', 'updatedAt']) &&
