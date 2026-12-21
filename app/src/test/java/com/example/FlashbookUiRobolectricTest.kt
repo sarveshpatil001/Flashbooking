@@ -12,19 +12,28 @@ import androidx.compose.ui.test.performTextInput
 import com.example.domain.logic.UiState
 import com.example.domain.model.Booking
 import com.example.domain.model.BookingStatus
+import com.example.domain.model.CampaignStatus
 import com.example.domain.model.GroupBookingCampaign
 import com.example.domain.model.GroupBookingParticipant
+import com.example.domain.model.MembershipStatus
 import com.example.domain.model.PaymentRecord
 import com.example.domain.model.PaymentStatus
 import com.example.domain.model.QuoteStatus
 import com.example.domain.model.RepairQuote
+import com.example.domain.model.ServiceCategory
 import com.example.domain.model.Society
+import com.example.domain.model.SocietyMembership
+import com.example.domain.model.TechnicianProfile
+import com.example.domain.model.UserProfile
 import com.example.domain.model.UserRole
 import com.example.ui.screens.AdminOperationsScreen
 import com.example.ui.screens.BookingDetailScreen
 import com.example.ui.screens.GroupCampaignsScreen
+import com.example.ui.screens.NotificationsProfileScreen
 import com.example.ui.screens.TechnicianWorkbenchScreen
 import com.example.ui.theme.FlashbookTheme
+import androidx.compose.ui.test.performTextClearance
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -267,5 +276,150 @@ class FlashbookUiRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("admin_dispatch_search").assertIsDisplayed()
         composeTestRule.onNodeWithText("FB-2026-9001").assertIsDisplayed()
+    }
+
+    @Test
+    fun `admin can verify membership lock campaign and edit technician commission`() {
+        var verifiedMembership: Pair<String, MembershipStatus>? = null
+        var updatedCampaign: Pair<String, CampaignStatus>? = null
+        var savedCommission: Double? = null
+        var createdPackageTitle: String? = null
+
+        val society = Society(id = "soc_1", name = "Godavari Heights", area = "Vazirabad", pincode = "431601")
+        val cat = ServiceCategory(id = "cat_ac", name = "AC Repair", description = "Cooling service", iconKey = "ac", baseInspectionFee = 249.0)
+        val mem = SocietyMembership(id = "u1_soc_1", userId = "u1", societyId = "soc_1", wing = "A", flatNumber = "402", status = MembershipStatus.PENDING.name)
+        val camp = GroupBookingCampaign(
+            id = "camp_1",
+            societyId = "soc_1",
+            categoryId = "cat_ac",
+            packageId = "pkg_1",
+            title = "Summer AC Drive",
+            description = "Bulk wash",
+            minParticipants = 5,
+            targetParticipants = 10,
+            discountPercent = 20.0,
+            participantCount = 4,
+            deadlineLabel = "Sunday",
+            status = CampaignStatus.OPEN.name,
+        )
+        val tech = TechnicianProfile(
+            id = "tech_1",
+            userId = "tech_1",
+            displayName = "Rohan Tech",
+            specializations = listOf("AC"),
+            experienceYears = 4,
+            verified = true,
+            commissionPercent = 15.0,
+        )
+
+        composeTestRule.setContent {
+            FlashbookTheme {
+                AdminOperationsScreen(
+                    allBookingsState = UiState.Success(emptyList()),
+                    societiesState = UiState.Success(listOf(society)),
+                    categoriesState = UiState.Success(listOf(cat)),
+                    packagesState = UiState.Success(emptyList()),
+                    techniciansState = UiState.Success(listOf(tech)),
+                    usersState = UiState.Success(listOf(UserProfile(id = "u1", userId = "u1", displayName = "Amit Resident", email = "amit@example.com"))),
+                    quotesState = UiState.Success(emptyList()),
+                    paymentsState = UiState.Success(emptyList()),
+                    complaintsState = UiState.Success(emptyList()),
+                    auditLogsState = UiState.Success(emptyList()),
+                    busy = false,
+                    onSeedCatalog = {},
+                    onAssignTech = { _, _, _ -> },
+                    onToggleTechVerified = { _, _ -> },
+                    onPromoteUser = { _, _ -> },
+                    onCreateSociety = { _, _, _, _ -> },
+                    onCreateCategory = { _, _, _, _, _ -> },
+                    onCreateCampaign = { _, _, _, _, _, _, _, _, _ -> },
+                    onResolveComplaint = { _, _, _ -> },
+                    onUpdatePaymentStatus = { _, _ -> },
+                    onOpenDetail = {},
+                    membershipsState = UiState.Success(listOf(mem)),
+                    campaignsState = UiState.Success(listOf(camp)),
+                    onVerifyMembership = { id, st -> verifiedMembership = id to st },
+                    onCreatePackage = { _, title, _, _, _, _ -> createdPackageTitle = title },
+                    onUpdateCampaignStatus = { c, st -> updatedCampaign = c.id to st },
+                    onEditTechnician = { _, _, _, _, _, comm -> savedCommission = comm },
+                )
+            }
+        }
+
+        // Verify pending resident membership
+        composeTestRule.onNodeWithTag("admin_tab_SOCIETIES").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_operations_list")
+            .performScrollToNode(hasTestTag("admin_verify_membership_u1_soc_1"))
+        composeTestRule.onNodeWithTag("admin_verify_membership_u1_soc_1").performClick()
+        assertEquals("u1_soc_1" to MembershipStatus.VERIFIED, verifiedMembership)
+
+        // Create service package
+        composeTestRule.onNodeWithTag("admin_operations_list")
+            .performScrollToNode(hasTestTag("admin_add_package"))
+        composeTestRule.onNodeWithTag("admin_add_package").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("pkg_title_input").performTextInput("AC Gas Top-Up")
+        composeTestRule.onNodeWithTag("pkg_desc_input").performTextInput("Complete R32 refrigerant check")
+        composeTestRule.onNodeWithTag("pkg_save_button").performClick()
+        assertEquals("AC Gas Top-Up", createdPackageTitle)
+
+        // Lock open campaign
+        composeTestRule.onNodeWithTag("admin_tab_CAMPAIGNS").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_operations_list")
+            .performScrollToNode(hasTestTag("admin_lock_campaign_camp_1"))
+        composeTestRule.onNodeWithTag("admin_lock_campaign_camp_1").performClick()
+        assertEquals("camp_1" to CampaignStatus.LOCKED, updatedCampaign)
+
+        // Edit technician commission
+        composeTestRule.onNodeWithTag("admin_tab_PEOPLE").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_operations_list")
+            .performScrollToNode(hasTestTag("admin_edit_tech_tech_1"))
+        composeTestRule.onNodeWithTag("admin_edit_tech_tech_1").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("edit_tech_comm_input").performTextClearance()
+        composeTestRule.onNodeWithTag("edit_tech_comm_input").performTextInput("18")
+        composeTestRule.onNodeWithTag("edit_tech_save_button").performClick()
+        assertEquals(18.0, savedCommission ?: 0.0, 0.01)
+    }
+
+    @Test
+    fun `customer can edit profile name and phone`() {
+        var updated: Pair<String, String>? = null
+        val profile = UserProfile(
+            id = "u_1",
+            userId = "u_1",
+            displayName = "Sneha Joshi",
+            email = "sneha@example.com",
+            phone = "9876543210",
+            role = UserRole.CUSTOMER.name,
+        )
+
+        composeTestRule.setContent {
+            FlashbookTheme {
+                NotificationsProfileScreen(
+                    profileState = UiState.Success(profile),
+                    notificationsState = UiState.Success(emptyList()),
+                    membershipsState = UiState.Success(emptyList()),
+                    societiesState = UiState.Success(emptyList()),
+                    onOpenJoinSociety = {},
+                    onMarkRead = {},
+                    onSignOut = {},
+                    onUpdateProfile = { name, phone -> updated = name to phone },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("profile_edit_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("profile_name_input").performTextClearance()
+        composeTestRule.onNodeWithTag("profile_name_input").performTextInput("Sneha Kulkarni")
+        composeTestRule.onNodeWithTag("profile_phone_input").performTextClearance()
+        composeTestRule.onNodeWithTag("profile_phone_input").performTextInput("9123456789")
+        composeTestRule.onNodeWithTag("profile_save_button").performClick()
+        assertEquals("Sneha Kulkarni" to "9123456789", updated)
     }
 }

@@ -193,4 +193,33 @@ class CampaignRepository(
             Result.failure(e)
         }
     }
+
+    suspend fun updateCampaignStatus(campaign: GroupBookingCampaign, newStatus: CampaignStatus): Result<Unit> {
+        val path = "group_booking_campaigns/${campaign.id}"
+        return try {
+            val adminUid = requireUserId()
+            db.collection("group_booking_campaigns").document(campaign.id).update(
+                mapOf(
+                    "status" to newStatus.name,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            catalogRepository.writeAuditLog(
+                adminUid,
+                UserRole.ADMIN.name,
+                "CAMPAIGN_STATUS",
+                "GroupBookingCampaign",
+                campaign.id,
+                campaign.status,
+                newStatus.name,
+                "Updated campaign ${campaign.title} to ${newStatus.label}",
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
 }

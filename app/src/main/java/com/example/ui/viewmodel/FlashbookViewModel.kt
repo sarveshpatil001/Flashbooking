@@ -11,11 +11,13 @@ import com.example.domain.logic.UiState
 import com.example.domain.model.AuditLog
 import com.example.domain.model.Booking
 import com.example.domain.model.BookingStatus
+import com.example.domain.model.CampaignStatus
 import com.example.domain.model.Complaint
 import com.example.domain.model.ComplaintStatus
 import com.example.domain.model.GroupBookingCampaign
 import com.example.domain.model.GroupBookingParticipant
 import com.example.domain.model.InspectionReport
+import com.example.domain.model.MembershipStatus
 import com.example.domain.model.NotificationItem
 import com.example.domain.model.PaymentMode
 import com.example.domain.model.PaymentRecord
@@ -232,6 +234,12 @@ class FlashbookViewModel(
             else flowOf(emptyList())
         }.toUiState("audit logs")
 
+    val allMemberships: StateFlow<UiState<List<SocietyMembership>>> =
+        effectiveRole.flatMapLatest { role ->
+            if (isBootstrapAdmin || role == UserRole.ADMIN) catalogRepo.observeAllMemberships(currentUserId)
+            else flowOf(emptyList())
+        }.toUiState("society memberships")
+
     fun switchViewMode(role: UserRole) {
         _activeRoleOverride.value = role
     }
@@ -394,6 +402,30 @@ class FlashbookViewModel(
         successMessage = "Service category added.",
         block = { catalogRepo.createCategory(name, description, iconKey, fee, sortOrder) },
         onSuccess = onDone,
+    )
+
+    fun createPackage(
+        categoryId: String,
+        title: String,
+        description: String,
+        basePrice: Double,
+        requiresQuoteApproval: Boolean,
+        estimatedMinutes: Int,
+        onDone: () -> Unit = {},
+    ) = launchMutation(
+        successMessage = "Service package added.",
+        block = { catalogRepo.createPackage(categoryId, title, description, basePrice, requiresQuoteApproval, estimatedMinutes) },
+        onSuccess = onDone,
+    )
+
+    fun updateMembershipStatus(membershipId: String, status: MembershipStatus) = launchMutation(
+        successMessage = "Membership marked ${status.label}.",
+        block = { catalogRepo.updateMembershipStatus(membershipId, status) },
+    )
+
+    fun updateCampaignStatus(campaign: GroupBookingCampaign, status: CampaignStatus) = launchMutation(
+        successMessage = "Campaign marked ${status.label}.",
+        block = { campaignRepo.updateCampaignStatus(campaign, status) },
     )
 
     fun createCampaign(

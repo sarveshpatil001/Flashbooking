@@ -103,9 +103,9 @@ class CatalogRepository(private val db: FirebaseFirestore) {
             require(displayName.trim().length in 2..80) { "Name must be 2–80 characters." }
             val updates = mutableMapOf<String, Any>(
                 "displayName" to displayName.trim(),
+                "phone" to phone.trim().take(20),
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
-            if (phone.trim().isNotEmpty()) updates["phone"] = phone.trim().take(20)
             if (!activeSocietyId.isNullOrBlank()) updates["activeSocietyId"] = activeSocietyId.trim()
             db.collection("users").document(uid).update(updates).await()
             Result.success(Unit)
@@ -208,6 +208,38 @@ class CatalogRepository(private val db: FirebaseFirestore) {
         )
     }
 
+    fun observeAllMemberships(uid: String): Flow<List<SocietyMembership>> = flow {
+        if (uid.isBlank()) return@flow
+        emitAll(
+            db.collection("society_memberships").snapshots()
+                .map { snap ->
+                    snap.toObjects(SocietyMembership::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedWith(compareBy<SocietyMembership> { it.parsedStatus != MembershipStatus.PENDING }.thenByDescending { it.updatedAt?.seconds ?: 0L })
+                }
+                .handleListenError("society_memberships", uid)
+        )
+    }
+
+    suspend fun updateMembershipStatus(membershipId: String, status: MembershipStatus): Result<Unit> {
+        val path = "society_memberships/$membershipId"
+        return try {
+            val actorUid = requireUserId()
+            db.collection("society_memberships").document(membershipId).update(
+                mapOf(
+                    "status" to status.name,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            writeAuditLog(actorUid, UserRole.ADMIN.name, "MEMBERSHIP_STATUS", "SocietyMembership", membershipId, "", status.name, "Updated society membership to ${status.name}")
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun joinSociety(societyId: String, wing: String, flatNumber: String): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
         val membershipId = "${uid}_$societyId"
@@ -285,6 +317,48 @@ class CatalogRepository(private val db: FirebaseFirestore) {
                 .map { snap -> snap.toObjects(ServicePackage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
                 .handleListenError("service_packages", uid)
         )
+    }
+
+    suspend fun createPackage(
+        categoryId: String,
+        title: String,
+        description: String,
+        basePrice: Double,
+        requiresQuoteApproval: Boolean,
+        estimatedMinutes: Int,
+    ): Result<String> {
+        val path = "service_packages"
+        return try {
+            val actorUid = requireUserId()
+            val err = com.example.domain.logic.Validators.validateServicePackage(
+                title = title,
+                description = description,
+                basePriceText = basePrice.toString(),
+                minutesText = estimatedMinutes.toString(),
+            )
+            require(err == null) { err ?: "Invalid package details." }
+            val ref = db.collection(path).document()
+            ref.set(
+                mapOf(
+                    "categoryId" to categoryId.trim(),
+                    "title" to title.trim(),
+                    "description" to description.trim(),
+                    "basePrice" to basePrice,
+                    "requiresQuoteApproval" to requiresQuoteApproval,
+                    "estimatedMinutes" to estimatedMinutes,
+                    "active" to true,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            writeAuditLog(actorUid, UserRole.ADMIN.name, "PACKAGE_CREATED", "ServicePackage", ref.id, "", "ACTIVE", "Added package ${title.trim()}")
+            Result.success(ref.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
     }
 
     fun observeMyTechnicianProfile(uid: String): Flow<TechnicianProfile?> = flow {

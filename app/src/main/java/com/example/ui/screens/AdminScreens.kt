@@ -12,24 +12,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AdminPanelSettings
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Verified
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,26 +39,29 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.domain.logic.GroupDiscountCalculator
 import com.example.domain.logic.UiState
-import com.example.domain.logic.Validators
 import com.example.domain.model.AuditLog
 import com.example.domain.model.Booking
 import com.example.domain.model.BookingStatus
+import com.example.domain.model.CampaignStatus
 import com.example.domain.model.Complaint
 import com.example.domain.model.ComplaintStatus
+import com.example.domain.model.GroupBookingCampaign
+import com.example.domain.model.MembershipStatus
 import com.example.domain.model.PaymentRecord
 import com.example.domain.model.PaymentStatus
 import com.example.domain.model.RepairQuote
 import com.example.domain.model.ServiceCategory
 import com.example.domain.model.ServicePackage
 import com.example.domain.model.Society
+import com.example.domain.model.SocietyMembership
 import com.example.domain.model.TechnicianProfile
 import com.example.domain.model.UserProfile
 import com.example.domain.model.UserRole
 import com.example.ui.components.EmptyStateCard
-import com.example.ui.components.ErrorBanner
 import com.example.ui.components.MetricCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
+import kotlin.math.abs
 
 @Composable
 fun AdminOperationsScreen(
@@ -85,6 +86,12 @@ fun AdminOperationsScreen(
     onResolveComplaint: (Complaint, ComplaintStatus, String) -> Unit,
     onUpdatePaymentStatus: (PaymentRecord, PaymentStatus) -> Unit,
     onOpenDetail: (Booking) -> Unit,
+    membershipsState: UiState<List<SocietyMembership>> = UiState.Success(emptyList()),
+    campaignsState: UiState<List<GroupBookingCampaign>> = UiState.Success(emptyList()),
+    onVerifyMembership: (String, MembershipStatus) -> Unit = { _, _ -> },
+    onCreatePackage: (String, String, String, Double, Boolean, Int) -> Unit = { _, _, _, _, _, _ -> },
+    onUpdateCampaignStatus: (GroupBookingCampaign, CampaignStatus) -> Unit = { _, _ -> },
+    onEditTechnician: (String, String, List<String>, Int, Boolean, Double) -> Unit = { _, _, _, _, _, _ -> },
 ) {
     val bookings = (allBookingsState as? UiState.Success)?.data.orEmpty()
     val societies = (societiesState as? UiState.Success)?.data.orEmpty()
@@ -96,6 +103,8 @@ fun AdminOperationsScreen(
     val payments = (paymentsState as? UiState.Success)?.data.orEmpty()
     val complaints = (complaintsState as? UiState.Success)?.data.orEmpty()
     val logs = (auditLogsState as? UiState.Success)?.data.orEmpty()
+    val memberships = (membershipsState as? UiState.Success)?.data.orEmpty()
+    val campaigns = (campaignsState as? UiState.Success)?.data.orEmpty()
 
     var section by remember { mutableStateOf("OVERVIEW") }
     var dispatchFilter by remember { mutableStateOf("ALL") }
@@ -103,14 +112,24 @@ fun AdminOperationsScreen(
     var auditRoleFilter by remember { mutableStateOf("ALL") }
     var assignTarget by remember { mutableStateOf<Booking?>(null) }
     var resolveTarget by remember { mutableStateOf<Complaint?>(null) }
+    var editTechTarget by remember { mutableStateOf<TechnicianProfile?>(null) }
     var showAddSociety by remember { mutableStateOf(false) }
     var showAddCategory by remember { mutableStateOf(false) }
+    var showAddPackage by remember { mutableStateOf(false) }
     var showAddCampaign by remember { mutableStateOf(false) }
 
-    val sections = listOf("OVERVIEW" to "Overview", "DISPATCH" to "Dispatch", "SOCIETIES" to "Societies", "PEOPLE" to "Users/Tech", "QUALITY" to "Quality", "AUDIT" to "Audit")
+    val sections = listOf(
+        "OVERVIEW" to "Overview",
+        "DISPATCH" to "Dispatch",
+        "SOCIETIES" to "Catalog & Flats",
+        "CAMPAIGNS" to "Campaigns",
+        "PEOPLE" to "Users/Tech",
+        "QUALITY" to "Quality",
+        "AUDIT" to "Audit",
+    )
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().testTag("admin_operations_list"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -139,7 +158,7 @@ fun AdminOperationsScreen(
                 }
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        MetricCard("Societies", societies.size.toString(), MaterialTheme.colorScheme.primary, Modifier.weight(1f))
+                        MetricCard("Pending Flats", memberships.count { it.parsedStatus == MembershipStatus.PENDING }.toString(), MaterialTheme.colorScheme.secondary, Modifier.weight(1f))
                         MetricCard("Verified Techs", techs.count { it.verified }.toString(), MaterialTheme.colorScheme.tertiary, Modifier.weight(1f))
                         MetricCard("Revenue Ver.", GroupDiscountCalculator.formatInr(payments.filter { it.status == "VERIFIED" }.sumOf { it.amount }), MaterialTheme.colorScheme.tertiary, Modifier.weight(1f))
                     }
@@ -162,13 +181,18 @@ fun AdminOperationsScreen(
                             Icon(Icons.Outlined.Add, contentDescription = null)
                             Text(" Society")
                         }
-                        Button(onClick = { showAddCampaign = true }, enabled = societies.isNotEmpty() && packages.isNotEmpty(), modifier = Modifier.weight(1f)) {
+                        Button(
+                            onClick = { showAddCampaign = true },
+                            enabled = societies.isNotEmpty() && packages.isNotEmpty(),
+                            modifier = Modifier.weight(1f),
+                        ) {
                             Icon(Icons.Outlined.Add, contentDescription = null)
                             Text(" Campaign")
                         }
                     }
                 }
             }
+
             "DISPATCH" -> {
                 item {
                     OutlinedTextField(
@@ -223,11 +247,48 @@ fun AdminOperationsScreen(
                     }
                 }
             }
+
             "SOCIETIES" -> {
                 item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Button(onClick = { showAddSociety = true }, modifier = Modifier.weight(1f)) { Text("Add Society") }
-                        OutlinedButton(onClick = { showAddCategory = true }, modifier = Modifier.weight(1f).testTag("admin_add_category")) { Text("Add Category") }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item { Button(onClick = { showAddSociety = true }, modifier = Modifier.testTag("admin_add_society")) { Text("Add Society") } }
+                        item { OutlinedButton(onClick = { showAddCategory = true }, modifier = Modifier.testTag("admin_add_category")) { Text("Add Category") } }
+                        item { OutlinedButton(onClick = { showAddPackage = true }, enabled = categories.isNotEmpty(), modifier = Modifier.testTag("admin_add_package")) { Text("Add Package") } }
+                    }
+                }
+                item { SectionHeader("Resident Memberships", "${memberships.count { it.parsedStatus == MembershipStatus.PENDING }} pending verification") }
+                if (memberships.isEmpty()) {
+                    item { EmptyStateCard(Icons.Outlined.AdminPanelSettings, "No resident requests", "Residents who link their flat will appear here for verification.") }
+                } else {
+                    items(memberships, key = { it.id }) { mem ->
+                        val resident = users.firstOrNull { it.userId == mem.userId }
+                        val soc = societies.firstOrNull { it.id == mem.societyId }
+                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(resident?.displayName ?: mem.userId.take(10), style = MaterialTheme.typography.titleSmall)
+                                    Text("${soc?.name ?: "Society"} • Wing ${mem.wing}, Flat ${mem.flatNumber}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(mem.parsedStatus.label, style = MaterialTheme.typography.labelSmall, color = if (mem.parsedStatus == MembershipStatus.VERIFIED) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary)
+                                }
+                                if (mem.parsedStatus == MembershipStatus.PENDING) {
+                                    Button(
+                                        onClick = { onVerifyMembership(mem.id, MembershipStatus.VERIFIED) },
+                                        enabled = !busy,
+                                        modifier = Modifier.testTag("admin_verify_membership_${mem.id}"),
+                                    ) { Text("Verify") }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { onVerifyMembership(mem.id, MembershipStatus.PENDING) },
+                                        enabled = !busy,
+                                        modifier = Modifier.testTag("admin_pending_membership_${mem.id}"),
+                                    ) { Text("Set Pending") }
+                                }
+                            }
+                        }
                     }
                 }
                 item { SectionHeader("Service Categories", "${categories.size} active categories") }
@@ -242,12 +303,22 @@ fun AdminOperationsScreen(
                         }
                     }
                 }
+                item { SectionHeader("Service Packages", "${packages.size} packages configured") }
+                items(packages, key = { it.id }) { pkg ->
+                    val catName = categories.firstOrNull { it.id == pkg.categoryId }?.name ?: pkg.categoryId
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                        Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(pkg.title, style = MaterialTheme.typography.titleSmall)
+                                Text("$catName • ${pkg.estimatedMinutes} min • ${if (pkg.requiresQuoteApproval) "Quote approval" else "Fixed price"}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text(GroupDiscountCalculator.formatInr(pkg.basePrice), style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
                 item { SectionHeader("Nanded Societies", "${societies.size} societies onboarded") }
                 items(societies, key = { it.id }) { soc ->
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) {
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
                         Column(modifier = Modifier.padding(14.dp)) {
                             Text(soc.name, style = MaterialTheme.typography.titleMedium)
                             Text("${soc.area}, ${soc.city} - ${soc.pincode} • ${soc.totalFlats} flats", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -255,8 +326,61 @@ fun AdminOperationsScreen(
                     }
                 }
             }
+
+            "CAMPAIGNS" -> {
+                item {
+                    Button(
+                        onClick = { showAddCampaign = true },
+                        enabled = societies.isNotEmpty() && packages.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth().testTag("admin_launch_campaign"),
+                    ) {
+                        Icon(Icons.Outlined.Add, contentDescription = null)
+                        Text(" Launch Group Campaign")
+                    }
+                }
+                if (campaigns.isEmpty()) {
+                    item { EmptyStateCard(Icons.Outlined.AdminPanelSettings, "No group campaigns", "Launch a society drive to offer negotiated bulk discounts.") }
+                } else {
+                    items(campaigns, key = { it.id }) { camp ->
+                        val socName = societies.firstOrNull { it.id == camp.societyId }?.name ?: "Society"
+                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text(camp.title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                                    Text(camp.parsedStatus.label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                }
+                                Text("$socName • ${camp.participantCount}/${camp.targetParticipants} flats (min ${camp.minParticipants}) • ${camp.discountPercent.toInt()}% off • ${camp.deadlineLabel}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (camp.parsedStatus == CampaignStatus.OPEN) {
+                                        OutlinedButton(
+                                            onClick = { onUpdateCampaignStatus(camp, CampaignStatus.LOCKED) },
+                                            enabled = !busy,
+                                            modifier = Modifier.testTag("admin_lock_campaign_${camp.id}"),
+                                        ) { Text("Lock Drive") }
+                                    }
+                                    if (camp.parsedStatus != CampaignStatus.COMPLETED) {
+                                        Button(
+                                            onClick = { onUpdateCampaignStatus(camp, CampaignStatus.COMPLETED) },
+                                            enabled = !busy,
+                                            modifier = Modifier.testTag("admin_complete_campaign_${camp.id}"),
+                                        ) { Text("Complete") }
+                                    }
+                                    if (camp.parsedStatus != CampaignStatus.OPEN) {
+                                        OutlinedButton(
+                                            onClick = { onUpdateCampaignStatus(camp, CampaignStatus.OPEN) },
+                                            enabled = !busy,
+                                            modifier = Modifier.testTag("admin_reopen_campaign_${camp.id}"),
+                                        ) { Text("Reopen") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             "PEOPLE" -> {
-                item { SectionHeader("Technicians", "Verify field partners before dispatch") }
+                item { SectionHeader("Technicians", "Verify and configure commission & skills") }
                 items(techs, key = { it.id }) { tech ->
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
                         Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -266,6 +390,12 @@ fun AdminOperationsScreen(
                                     if (tech.verified) Icon(Icons.Outlined.Verified, contentDescription = "Verified", tint = MaterialTheme.colorScheme.tertiary)
                                 }
                                 Text("${tech.specializations.joinToString()} • ${tech.experienceYears} yrs • ${tech.commissionPercent.toInt()}% comm.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(
+                                onClick = { editTechTarget = tech },
+                                modifier = Modifier.testTag("admin_edit_tech_${tech.userId}"),
+                            ) {
+                                Icon(Icons.Outlined.Edit, contentDescription = "Edit technician ${tech.displayName}")
                             }
                             Switch(checked = tech.verified, onCheckedChange = { onToggleTechVerified(tech.userId, it) })
                         }
@@ -286,6 +416,7 @@ fun AdminOperationsScreen(
                     }
                 }
             }
+
             "QUALITY" -> {
                 item { SectionHeader("Payments Ledger") }
                 items(payments, key = { it.id }) { pay ->
@@ -295,7 +426,7 @@ fun AdminOperationsScreen(
                         ?: if (linkedBooking != null && linkedPkg != null) {
                             GroupDiscountCalculator.compute(linkedPkg.basePrice, linkedBooking.discountPercent).finalTotal
                         } else null
-                    val amountMismatch = expectedAmount != null && expectedAmount > 0.0 && kotlin.math.abs(pay.amount - expectedAmount) > 1.0
+                    val amountMismatch = expectedAmount != null && expectedAmount > 0.0 && abs(pay.amount - expectedAmount) > 1.0
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, if (amountMismatch) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant)) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("${GroupDiscountCalculator.formatInr(pay.amount)} • ${pay.parsedMode.label} (${pay.parsedStatus.label})", style = MaterialTheme.typography.titleSmall)
@@ -311,15 +442,9 @@ fun AdminOperationsScreen(
                             }
                             if (pay.referenceCode.isNotBlank()) Text("Ref: ${pay.referenceCode}", style = MaterialTheme.typography.labelSmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (pay.parsedStatus == PaymentStatus.PENDING) {
-                                    Button(onClick = { onUpdatePaymentStatus(pay, PaymentStatus.VERIFIED) }, enabled = !busy) { Text("Verify") }
-                                }
-                                if (pay.parsedStatus == PaymentStatus.VERIFIED) {
-                                    OutlinedButton(onClick = { onUpdatePaymentStatus(pay, PaymentStatus.REFUND_PENDING) }, enabled = !busy) { Text("Refund Pending") }
-                                }
-                                if (pay.parsedStatus == PaymentStatus.REFUND_PENDING) {
-                                    Button(onClick = { onUpdatePaymentStatus(pay, PaymentStatus.REFUNDED) }, enabled = !busy) { Text("Mark Refunded") }
-                                }
+                                if (pay.parsedStatus == PaymentStatus.PENDING) Button(onClick = { onUpdatePaymentStatus(pay, PaymentStatus.VERIFIED) }, enabled = !busy) { Text("Verify") }
+                                if (pay.parsedStatus == PaymentStatus.VERIFIED) OutlinedButton(onClick = { onUpdatePaymentStatus(pay, PaymentStatus.REFUND_PENDING) }, enabled = !busy) { Text("Refund Pending") }
+                                if (pay.parsedStatus == PaymentStatus.REFUND_PENDING) Button(onClick = { onUpdatePaymentStatus(pay, PaymentStatus.REFUNDED) }, enabled = !busy) { Text("Mark Refunded") }
                             }
                         }
                     }
@@ -330,13 +455,12 @@ fun AdminOperationsScreen(
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("${comp.category} • ${comp.parsedStatus.label}", style = MaterialTheme.typography.titleSmall)
                             Text(comp.description, style = MaterialTheme.typography.bodySmall)
-                            if (comp.parsedStatus != ComplaintStatus.RESOLVED) {
-                                OutlinedButton(onClick = { resolveTarget = comp }) { Text("Update Resolution") }
-                            }
+                            if (comp.parsedStatus != ComplaintStatus.RESOLVED) OutlinedButton(onClick = { resolveTarget = comp }) { Text("Update Resolution") }
                         }
                     }
                 }
             }
+
             "AUDIT" -> {
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -359,162 +483,68 @@ fun AdminOperationsScreen(
     }
 
     assignTarget?.let { bk ->
-        val candidates = techs.filter { it.verified }.ifEmpty { techs }
-        var selectedUid by remember { mutableStateOf(candidates.firstOrNull()?.userId ?: "") }
-        var notes by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { assignTarget = null },
-            title = { Text("Assign ${bk.bookingCode}") },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (candidates.isEmpty()) {
-                        Text("No technicians available yet. Promote a user to Technician in Users/Tech first.")
-                    } else {
-                        candidates.forEach { t ->
-                            FilterChip(selected = selectedUid == t.userId, onClick = { selectedUid = t.userId }, label = { Text("${t.displayName} (${t.specializations.joinToString()})") })
-                        }
-                        OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Dispatch notes (optional)") }, modifier = Modifier.fillMaxWidth())
-                    }
-                }
-            },
-            confirmButton = {
-                Button(enabled = selectedUid.isNotBlank(), onClick = { onAssignTech(bk, selectedUid, notes); assignTarget = null }) { Text("Assign") }
-            },
-            dismissButton = { TextButton(onClick = { assignTarget = null }) { Text("Cancel") } },
+        AssignTechDialog(
+            booking = bk,
+            technicians = techs,
+            onDismiss = { assignTarget = null },
+            onAssign = { target, techUid, notes -> onAssignTech(target, techUid, notes); assignTarget = null },
         )
     }
 
     resolveTarget?.let { comp ->
-        var status by remember { mutableStateOf(ComplaintStatus.RESOLVED) }
-        var notes by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { resolveTarget = null },
-            title = { Text("Resolve Complaint") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(ComplaintStatus.UNDER_REVIEW, ComplaintStatus.RESOLVED).forEach { s ->
-                            FilterChip(selected = status == s, onClick = { status = s }, label = { Text(s.label) })
-                        }
-                    }
-                    OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Resolution notes") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-                }
+        ResolveComplaintDialog(
+            complaint = comp,
+            onDismiss = { resolveTarget = null },
+            onResolve = { target, status, notes -> onResolveComplaint(target, status, notes); resolveTarget = null },
+        )
+    }
+
+    editTechTarget?.let { tech ->
+        EditTechnicianDialog(
+            tech = tech,
+            onDismiss = { editTechTarget = null },
+            onSave = { uid, name, specs, exp, ver, comm ->
+                onEditTechnician(uid, name, specs, exp, ver, comm)
+                editTechTarget = null
             },
-            confirmButton = {
-                Button(onClick = { onResolveComplaint(comp, status, notes); resolveTarget = null }) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { resolveTarget = null }) { Text("Cancel") } },
         )
     }
 
     if (showAddSociety) {
-        var name by remember { mutableStateOf("") }
-        var area by remember { mutableStateOf("") }
-        var pincode by remember { mutableStateOf("431601") }
-        var flats by remember { mutableStateOf("60") }
-        var err by remember { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { showAddSociety = false },
-            title = { Text("Add Nanded Society") },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = name, onValueChange = { name = it; err = null }, label = { Text("Society Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = area, onValueChange = { area = it; err = null }, label = { Text("Area / Locality") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = pincode, onValueChange = { pincode = it.filter(Char::isDigit).take(6); err = null }, label = { Text("Pincode (6 digits)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = flats, onValueChange = { flats = it.filter(Char::isDigit).take(4); err = null }, label = { Text("Total Flats") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    if (err != null) ErrorBanner(err!!)
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    val v = Validators.validateSociety(name, area, pincode, flats)
-                    if (v != null) err = v
-                    else { onCreateSociety(name, area, pincode, flats.toInt()); showAddSociety = false }
-                }) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { showAddSociety = false }) { Text("Cancel") } },
+        AddSocietyDialog(
+            onDismiss = { showAddSociety = false },
+            onCreate = { name, area, pin, flats -> onCreateSociety(name, area, pin, flats); showAddSociety = false },
         )
     }
 
     if (showAddCategory) {
-        var name by remember { mutableStateOf("") }
-        var desc by remember { mutableStateOf("") }
-        var fee by remember { mutableStateOf("249") }
-        var iconKey by remember { mutableStateOf("ac") }
-        var err by remember { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { showAddCategory = false },
-            title = { Text("Add Service Category") },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = name, onValueChange = { name = it; err = null }, label = { Text("Category Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = desc, onValueChange = { desc = it; err = null }, label = { Text("Short Description") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = fee, onValueChange = { fee = com.example.domain.logic.QuoteDraftHelper.sanitizeAmountInput(it); err = null }, label = { Text("Base Inspection Fee (₹)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("ac", "plumbing", "electrical")) { key ->
-                            FilterChip(selected = iconKey == key, onClick = { iconKey = key }, label = { Text(key.uppercase()) })
-                        }
-                    }
-                    if (err != null) ErrorBanner(err!!)
-                }
+        AddCategoryDialog(
+            nextSortOrder = categories.size + 1,
+            onDismiss = { showAddCategory = false },
+            onCreate = { name, desc, key, fee, order -> onCreateCategory(name, desc, key, fee, order); showAddCategory = false },
+        )
+    }
+
+    if (showAddPackage) {
+        AddPackageDialog(
+            categories = categories,
+            onDismiss = { showAddPackage = false },
+            onCreate = { catId, title, desc, price, reqQuote, mins ->
+                onCreatePackage(catId, title, desc, price, reqQuote, mins)
+                showAddPackage = false
             },
-            confirmButton = {
-                Button(onClick = {
-                    val v = Validators.validateServiceCategory(name, desc, fee)
-                    if (v != null) err = v
-                    else { onCreateCategory(name, desc, iconKey, fee.toDouble(), categories.size + 1); showAddCategory = false }
-                }) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { showAddCategory = false }) { Text("Cancel") } },
         )
     }
 
     if (showAddCampaign && societies.isNotEmpty() && packages.isNotEmpty()) {
-        var selectedSoc by remember { mutableStateOf(societies.first()) }
-        var selectedPkg by remember { mutableStateOf(packages.first()) }
-        var title by remember { mutableStateOf("") }
-        var desc by remember { mutableStateOf("") }
-        var minP by remember { mutableStateOf("5") }
-        var targetP by remember { mutableStateOf("10") }
-        var discount by remember { mutableStateOf("15") }
-        var deadline by remember { mutableStateOf("This Sunday") }
-        var err by remember { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { showAddCampaign = false },
-            title = { Text("Launch Group Campaign") },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Society", style = MaterialTheme.typography.labelLarge)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(societies, key = { it.id }) { s ->
-                            FilterChip(selected = selectedSoc.id == s.id, onClick = { selectedSoc = s }, label = { Text(s.name) })
-                        }
-                    }
-                    Text("Package", style = MaterialTheme.typography.labelLarge)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(packages, key = { it.id }) { p ->
-                            FilterChip(selected = selectedPkg.id == p.id, onClick = { selectedPkg = p }, label = { Text(p.title) })
-                        }
-                    }
-                    OutlinedTextField(value = title, onValueChange = { title = it; err = null }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = desc, onValueChange = { desc = it; err = null }, label = { Text("Description") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = minP, onValueChange = { minP = it.filter(Char::isDigit).take(3); err = null }, label = { Text("Min") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = targetP, onValueChange = { targetP = it.filter(Char::isDigit).take(4); err = null }, label = { Text("Goal") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = discount, onValueChange = { discount = com.example.domain.logic.QuoteDraftHelper.sanitizeAmountInput(it); err = null }, label = { Text("% Off") }, singleLine = true, modifier = Modifier.weight(1f))
-                    }
-                    OutlinedTextField(value = deadline, onValueChange = { deadline = it }, label = { Text("Deadline label") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    if (err != null) ErrorBanner(err!!)
-                }
+        AddCampaignDialog(
+            societies = societies,
+            packages = packages,
+            onDismiss = { showAddCampaign = false },
+            onCreate = { socId, catId, pkgId, title, desc, minP, targetP, disc, dl ->
+                onCreateCampaign(socId, catId, pkgId, title, desc, minP, targetP, disc, dl)
+                showAddCampaign = false
             },
-            confirmButton = {
-                Button(onClick = {
-                    val v = Validators.validateCampaign(title, desc, minP, targetP, discount)
-                    if (v != null) err = v
-                    else { onCreateCampaign(selectedSoc.id, selectedPkg.categoryId, selectedPkg.id, title, desc, minP.toInt(), targetP.toInt(), discount.toDouble(), deadline); showAddCampaign = false }
-                }) { Text("Launch") }
-            },
-            dismissButton = { TextButton(onClick = { showAddCampaign = false }) { Text("Cancel") } },
         )
     }
 }

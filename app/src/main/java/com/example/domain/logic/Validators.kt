@@ -115,6 +115,46 @@ object Validators {
         }
     }
 
+    fun validateServicePackage(
+        title: String,
+        description: String,
+        basePriceText: String,
+        minutesText: String,
+    ): String? {
+        val price = basePriceText.toDoubleOrNull()
+        val minutes = minutesText.toIntOrNull()
+        return when {
+            title.trim().length !in 2..100 -> "Package title must be 2–100 characters."
+            description.trim().length !in 4..500 -> "Description must be 4–500 characters."
+            price == null || !price.isFinite() || price < 0.0 || price > 500_000.0 -> "Enter a valid base price (₹0–₹5,00,000)."
+            minutes == null || minutes !in 15..1440 -> "Duration must be between 15 and 1,440 minutes."
+            else -> null
+        }
+    }
+
+    fun validateTechnicianEdit(
+        displayName: String,
+        specializations: List<String>,
+        experienceText: String,
+        commissionText: String,
+    ): String? {
+        val exp = experienceText.toIntOrNull()
+        val comm = commissionText.toDoubleOrNull()
+        return when {
+            displayName.trim().length !in 2..80 -> "Technician name must be 2–80 characters."
+            specializations.isEmpty() || specializations.size > 5 -> "Select 1 to 5 specializations."
+            exp == null || exp !in 0..60 -> "Experience must be between 0 and 60 years."
+            comm == null || !comm.isFinite() || comm < 0.0 || comm > 50.0 -> "Commission must be between 0% and 50%."
+            else -> null
+        }
+    }
+
+    fun validateProfileEdit(displayName: String, phone: String): String? = when {
+        displayName.trim().length !in 2..80 -> "Name must be 2–80 characters."
+        phone.trim().length > 20 -> "Phone number must be 20 characters or fewer."
+        else -> null
+    }
+
     fun generateBookingCode(): String {
         val year = Calendar.getInstance().get(Calendar.YEAR)
         val num = Random.nextInt(100000, 1000000)

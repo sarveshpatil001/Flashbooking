@@ -609,11 +609,13 @@ fun NotificationsProfileScreen(
     onOpenJoinSociety: () -> Unit,
     onMarkRead: (String) -> Unit,
     onSignOut: () -> Unit,
+    onUpdateProfile: (String, String) -> Unit = { _, _ -> },
 ) {
     val profile = (profileState as? UiState.Success)?.data
     val notifications = (notificationsState as? UiState.Success)?.data.orEmpty()
     val memberships = (membershipsState as? UiState.Success)?.data.orEmpty()
     val societies = (societiesState as? UiState.Success)?.data.orEmpty()
+    var showEditProfile by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -628,11 +630,20 @@ fun NotificationsProfileScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(profile?.displayName ?: "Flashbook Resident", style = MaterialTheme.typography.titleLarge)
+                        Text(profile?.displayName ?: "Flashbook Resident", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                         Icon(Icons.Outlined.Verified, contentDescription = "Authenticated", tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(18.dp))
                     }
                     Text(profile?.email.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (!profile?.phone.isNullOrBlank()) {
+                        Text("Phone: ${profile.phone}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     Text("Role: ${profile?.parsedRole?.label ?: "Customer"}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    OutlinedButton(
+                        onClick = { showEditProfile = true },
+                        modifier = Modifier.fillMaxWidth().testTag("profile_edit_button"),
+                    ) {
+                        Text("Edit Profile")
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(onClick = onOpenJoinSociety, modifier = Modifier.weight(1f).testTag("profile_join_society")) {
                             Icon(Icons.Outlined.Apartment, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -693,6 +704,51 @@ fun NotificationsProfileScreen(
                 }
             }
         }
+    }
+
+    if (showEditProfile) {
+        var nameInput by remember(profile?.displayName) { mutableStateOf(profile?.displayName.orEmpty()) }
+        var phoneInput by remember(profile?.phone) { mutableStateOf(profile?.phone.orEmpty()) }
+        var err by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showEditProfile = false },
+            title = { Text("Edit Profile") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = nameInput,
+                        onValueChange = { nameInput = it; err = null },
+                        label = { Text("Display Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("profile_name_input"),
+                    )
+                    OutlinedTextField(
+                        value = phoneInput,
+                        onValueChange = { phoneInput = it.take(20); err = null },
+                        label = { Text("Phone Number (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("profile_phone_input"),
+                    )
+                    if (err != null) ErrorBanner(err!!)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val v = Validators.validateProfileEdit(nameInput, phoneInput)
+                        if (v != null) err = v
+                        else {
+                            onUpdateProfile(nameInput.trim(), phoneInput.trim())
+                            showEditProfile = false
+                        }
+                    },
+                    modifier = Modifier.testTag("profile_save_button"),
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditProfile = false }) { Text("Cancel") }
+            },
+        )
     }
 }
 

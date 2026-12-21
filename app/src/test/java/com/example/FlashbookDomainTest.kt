@@ -119,4 +119,25 @@ class FlashbookDomainTest {
         assertTrue(msg.contains("6/10 flats joined"))
         assertTrue(msg.contains("Ends Sunday"))
     }
+
+    @Test
+    fun `new catalog technician and profile validators enforce Firestore bounds`() {
+        assertNull(Validators.validateServicePackage("Split AC Jet Wash", "Deep indoor and outdoor wash", "599", "60"))
+        assertNotNull(Validators.validateServicePackage("A", "Deep indoor and outdoor wash", "599", "60"))
+        assertNotNull(Validators.validateServicePackage("Split AC Jet Wash", "ok", "599", "60"))
+        assertNotNull(Validators.validateServicePackage("Split AC Jet Wash", "Deep indoor and outdoor wash", "-10", "60"))
+        assertNotNull(Validators.validateServicePackage("Split AC Jet Wash", "Deep indoor and outdoor wash", "599", "10"))
+        assertNotNull(Validators.validateServicePackage("Split AC Jet Wash", "Deep indoor and outdoor wash", "599", "2000"))
+
+        assertNull(Validators.validateTechnicianEdit("Rohan Patil", listOf("AC", "ELECTRICAL"), "5", "18"))
+        assertNotNull(Validators.validateTechnicianEdit("R", listOf("AC"), "5", "18"))
+        assertNotNull(Validators.validateTechnicianEdit("Rohan Patil", emptyList(), "5", "18"))
+        assertNotNull(Validators.validateTechnicianEdit("Rohan Patil", listOf("AC"), "65", "18"))
+        assertNotNull(Validators.validateTechnicianEdit("Rohan Patil", listOf("AC"), "5", "55"))
+
+        assertNull(Validators.validateProfileEdit("Sarvesh Patil", "9876543210"))
+        assertNull(Validators.validateProfileEdit("Sarvesh Patil", ""))
+        assertNotNull(Validators.validateProfileEdit("A", "9876543210"))
+        assertNotNull(Validators.validateProfileEdit("Sarvesh Patil", "1".repeat(21)))
+    }
 }

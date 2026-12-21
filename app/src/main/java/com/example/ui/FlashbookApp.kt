@@ -174,6 +174,7 @@ private fun AuthenticatedFlashbookShell(
     val allPayments by vm.allPayments.collectAsStateWithLifecycle()
     val allComplaints by vm.allComplaints.collectAsStateWithLifecycle()
     val auditLogs by vm.auditLogs.collectAsStateWithLifecycle()
+    val allMemberships by vm.allMemberships.collectAsStateWithLifecycle()
     val feedback by vm.feedbackMessage.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
 
@@ -431,6 +432,16 @@ private fun AuthenticatedFlashbookShell(
                                 vm.updatePaymentStatus(pay, status, techComm)
                             },
                             onOpenDetail = { selectedBooking = it },
+                            membershipsState = allMemberships,
+                            campaignsState = campaigns,
+                            onVerifyMembership = { memId, st -> vm.updateMembershipStatus(memId, st) },
+                            onCreatePackage = { catId, title, desc, price, reqQuote, mins ->
+                                vm.createPackage(catId, title, desc, price, reqQuote, mins)
+                            },
+                            onUpdateCampaignStatus = { camp, st -> vm.updateCampaignStatus(camp, st) },
+                            onEditTechnician = { uid, name, specs, exp, ver, comm ->
+                                vm.upsertTechnicianProfile(uid, name, specs, exp, ver, comm)
+                            },
                         )
                         AppTab.PROFILE -> NotificationsProfileScreen(
                             profileState = userProfile,
@@ -441,6 +452,10 @@ private fun AuthenticatedFlashbookShell(
                             onMarkRead = vm::markNotificationRead,
                             onSignOut = {
                                 signOutUser(credentialManager, scope)
+                            },
+                            onUpdateProfile = { name, phone ->
+                                val activeSoc = (userProfile as? UiState.Success)?.data?.activeSocietyId
+                                vm.updateProfile(name, phone, activeSoc)
                             },
                         )
                     }
