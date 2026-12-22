@@ -43,7 +43,7 @@ internal fun AssignTechDialog(
     onDismiss: () -> Unit,
     onAssign: (Booking, String, String) -> Unit,
 ) {
-    val candidates = technicians.filter { it.verified }.ifEmpty { technicians }
+    val candidates = technicians.filter { it.verified }
     var selectedUid by remember(booking.id) { mutableStateOf(candidates.firstOrNull()?.userId ?: "") }
     var notes by remember(booking.id) { mutableStateOf("") }
     AlertDialog(
@@ -55,7 +55,7 @@ internal fun AssignTechDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (candidates.isEmpty()) {
-                    Text("No technicians available yet. Promote a user to Technician in Users/Tech first.")
+                    Text("No verified technicians available yet. Verify a technician in Users/Tech first.")
                 } else {
                     candidates.forEach { t ->
                         FilterChip(
@@ -360,10 +360,11 @@ internal fun AddCampaignDialog(
 internal fun EditTechnicianDialog(
     tech: TechnicianProfile,
     onDismiss: () -> Unit,
-    onSave: (techUid: String, displayName: String, specializations: List<String>, experienceYears: Int, verified: Boolean, commissionPercent: Double) -> Unit,
+    onSave: (techUid: String, displayName: String, specializations: List<String>, experienceYears: Int, verified: Boolean, commissionPercent: Double, phone: String) -> Unit,
 ) {
     val allSpecs = listOf("AC", "PLUMBING", "ELECTRICAL")
     var displayName by remember(tech.userId) { mutableStateOf(tech.displayName) }
+    var phone by remember(tech.userId) { mutableStateOf(tech.phone) }
     var specs by remember(tech.userId) { mutableStateOf(tech.specializations.ifEmpty { listOf("AC") }.toSet()) }
     var experience by remember(tech.userId) { mutableStateOf(tech.experienceYears.toString()) }
     var commission by remember(tech.userId) {
@@ -387,6 +388,13 @@ internal fun EditTechnicianDialog(
                     label = { Text("Display Name") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("edit_tech_name_input"),
+                )
+                OutlinedTextField(
+                    value = phone,
+                    onValueChange = { phone = it.take(20); err = null },
+                    label = { Text("Phone (shared with customer on assign)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("edit_tech_phone_input"),
                 )
                 Text("Specializations", style = MaterialTheme.typography.labelLarge)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -432,9 +440,9 @@ internal fun EditTechnicianDialog(
             Button(
                 onClick = {
                     val orderedSpecs = allSpecs.filter { it in specs }
-                    val v = Validators.validateTechnicianEdit(displayName, orderedSpecs, experience, commission)
+                    val v = Validators.validateTechnicianEdit(displayName, orderedSpecs, experience, commission, phone)
                     if (v != null) err = v
-                    else onSave(tech.userId, displayName, orderedSpecs, experience.toInt(), verified, commission.toDouble())
+                    else onSave(tech.userId, displayName, orderedSpecs, experience.toInt(), verified, commission.toDouble(), phone)
                 },
                 modifier = Modifier.testTag("edit_tech_save_button"),
             ) { Text("Save") }

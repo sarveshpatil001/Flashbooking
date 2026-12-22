@@ -1,0 +1,14 @@
+{
+  "name": "flashbook-verify",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Local and CI verification harness for Flashbook Firestore security rules.",
+  "scripts": {
+    "test:rules": "firebase emulators:exec --only firestore --project demo-no-project \"node --test firestore.test.js\""
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "5.0.2",
+    "firebase": "12.19.0",
+    "firebase-tools": "15.38.1"
+  }
+}

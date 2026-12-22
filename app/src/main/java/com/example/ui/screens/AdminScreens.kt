@@ -26,6 +26,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -91,7 +92,7 @@ fun AdminOperationsScreen(
     onVerifyMembership: (String, MembershipStatus) -> Unit = { _, _ -> },
     onCreatePackage: (String, String, String, Double, Boolean, Int) -> Unit = { _, _, _, _, _, _ -> },
     onUpdateCampaignStatus: (GroupBookingCampaign, CampaignStatus) -> Unit = { _, _ -> },
-    onEditTechnician: (String, String, List<String>, Int, Boolean, Double) -> Unit = { _, _, _, _, _, _ -> },
+    onEditTechnician: (String, String, List<String>, Int, Boolean, Double, String) -> Unit = { _, _, _, _, _, _, _ -> },
 ) {
     val bookings = (allBookingsState as? UiState.Success)?.data.orEmpty()
     val societies = (societiesState as? UiState.Success)?.data.orEmpty()
@@ -110,6 +111,7 @@ fun AdminOperationsScreen(
     var dispatchFilter by remember { mutableStateOf("ALL") }
     var dispatchQuery by remember { mutableStateOf("") }
     var auditRoleFilter by remember { mutableStateOf("ALL") }
+    var auditLimit by remember { mutableStateOf(50) }
     var assignTarget by remember { mutableStateOf<Booking?>(null) }
     var resolveTarget by remember { mutableStateOf<Complaint?>(null) }
     var editTechTarget by remember { mutableStateOf<TechnicianProfile?>(null) }
@@ -240,6 +242,16 @@ fun AdminOperationsScreen(
                                 if (bk.parsedStatus in setOf(BookingStatus.REQUESTED, BookingStatus.REASSIGNMENT_REQUIRED)) {
                                     Button(onClick = { assignTarget = bk }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                                         Text("Assign Technician")
+                                    }
+                                }
+                                if (bk.parsedStatus == BookingStatus.DISPUTED) {
+                                    OutlinedButton(onClick = { onOpenDetail(bk) }, modifier = Modifier.fillMaxWidth().testTag("admin_open_dispute_${bk.bookingCode}")) {
+                                        Text("Resolve Dispute")
+                                    }
+                                }
+                                if (bk.parsedStatus == BookingStatus.REFUND_PENDING) {
+                                    Button(onClick = { onOpenDetail(bk) }, modifier = Modifier.fillMaxWidth().testTag("admin_open_refund_${bk.bookingCode}")) {
+                                        Text("Process Refund")
                                     }
                                 }
                             }
@@ -463,18 +475,42 @@ fun AdminOperationsScreen(
 
             "AUDIT" -> {
                 item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            "Audit trail: PARTIAL (client-written logs cannot replace a server-enforced trail).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
+                item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(listOf("ALL" to "All", "ADMIN" to "Admin", "TECHNICIAN" to "Tech", "CUSTOMER" to "Customer")) { (k, label) ->
-                            FilterChip(selected = auditRoleFilter == k, onClick = { auditRoleFilter = k }, label = { Text(label) })
+                            FilterChip(selected = auditRoleFilter == k, onClick = { auditRoleFilter = k; auditLimit = 50 }, label = { Text(label) })
                         }
                     }
                 }
                 val filteredLogs = if (auditRoleFilter == "ALL") logs else logs.filter { it.actorRole == auditRoleFilter }
-                items(filteredLogs.take(50), key = { it.id }) { log ->
+                items(filteredLogs.take(auditLimit), key = { it.id }) { log ->
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("${log.action} • ${log.actorRole}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Text("${log.action} • ${log.actorRole} • ${log.actorUid}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                             Text(log.summary, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                if (filteredLogs.size > auditLimit) {
+                    item {
+                        OutlinedButton(
+                            onClick = { auditLimit += 50 },
+                            modifier = Modifier.fillMaxWidth().testTag("audit_load_more_button"),
+                        ) {
+                            Text("Show More (${filteredLogs.size - auditLimit} remaining)")
                         }
                     }
                 }
@@ -503,8 +539,8 @@ fun AdminOperationsScreen(
         EditTechnicianDialog(
             tech = tech,
             onDismiss = { editTechTarget = null },
-            onSave = { uid, name, specs, exp, ver, comm ->
-                onEditTechnician(uid, name, specs, exp, ver, comm)
+            onSave = { uid, name, specs, exp, ver, comm, phone ->
+                onEditTechnician(uid, name, specs, exp, ver, comm, phone)
                 editTechTarget = null
             },
         )

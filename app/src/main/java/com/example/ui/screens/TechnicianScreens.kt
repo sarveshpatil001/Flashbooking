@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -24,11 +26,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Handyman
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -49,6 +53,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.domain.logic.BookingStateMachine
@@ -83,6 +88,7 @@ fun TechnicianWorkbenchScreen(
     onSubmitInspection: (Booking, String, SeverityLevel, List<String>, String) -> Unit,
     onSubmitQuote: (Booking, List<String>, Double, String) -> Unit,
 ) {
+    val context = LocalContext.current
     val jobs = (jobsState as? UiState.Success)?.data.orEmpty()
     val payments = (paymentsState as? UiState.Success)?.data.orEmpty()
     val societies = (societiesState as? UiState.Success)?.data.orEmpty()
@@ -181,6 +187,22 @@ fun TechnicianWorkbenchScreen(
                                 Text("$socName • Flat ${bk.flatNumber}", style = MaterialTheme.typography.titleMedium)
                                 Text(bk.issueSummary, style = MaterialTheme.typography.bodySmall)
                                 Text("Slot: ${bk.preferredSlot}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (bk.customerPhone.isNotBlank()) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${bk.customerPhone.trim()}"))
+                                            try {
+                                                context.startActivity(dialIntent)
+                                            } catch (_: ActivityNotFoundException) {
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("tech_call_customer_${bk.bookingCode}"),
+                                    ) {
+                                        Icon(Icons.Outlined.Call, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Call Customer")
+                                    }
+                                }
 
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                     if (BookingStatus.INSPECTION in allowedNext) {
@@ -225,6 +247,14 @@ fun TechnicianWorkbenchScreen(
                                             modifier = Modifier.weight(1f).testTag("tech_mark_done_${bk.bookingCode}"),
                                         ) { Text("Mark Done") }
                                     }
+                                }
+                                if (BookingStatus.REASSIGNMENT_REQUIRED in allowedNext) {
+                                    OutlinedButton(
+                                        onClick = { onTransition(bk, BookingStatus.REASSIGNMENT_REQUIRED, null) },
+                                        enabled = !busy,
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                        modifier = Modifier.fillMaxWidth().testTag("tech_cant_attend_${bk.bookingCode}"),
+                                    ) { Text("Can't Attend (Request Reassign)") }
                                 }
                             }
                         }

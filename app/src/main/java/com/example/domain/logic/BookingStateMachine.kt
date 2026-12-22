@@ -89,6 +89,7 @@ object BookingStateMachine {
                     BookingStatus.QUOTE_SUBMITTED,
                     BookingStatus.REJECTED,
                     BookingStatus.CUSTOMER_APPROVED,
+                    BookingStatus.SCHEDULED,
                 )
                 BookingStatus.CUSTOMER_APPROVED,
                 BookingStatus.REJECTED,
@@ -106,6 +107,7 @@ object BookingStateMachine {
                 BookingStatus.SCHEDULED,
                 BookingStatus.IN_PROGRESS,
                 BookingStatus.COMPLETED,
+                BookingStatus.REASSIGNMENT_REQUIRED,
             )
         }
     }

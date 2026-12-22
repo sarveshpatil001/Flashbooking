@@ -1,0 +1,77 @@
+name: Flashbook Verify
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  rules:
+    name: Firestore Rules
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Red-check current tests against previous commit rules
+        continue-on-error: true
+        run: |
+          if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            cp firestore.rules firestore.rules.current
+            trap 'mv -f firestore.rules.current firestore.rules' EXIT
+            git show HEAD~1:firestore.rules > firestore.rules
+            npm run test:rules
+          else
+            echo "No previous commit found; skipping red-check."
+          fi
+
+      - name: Run Firestore rules tests
+        run: npm run test:rules
+
+  app:
+    name: Android Unit & Robolectric Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Provide temporary default_web_client_id if google-services.json absent
+        run: |
+          if [ ! -f app/google-services.json ]; then
+            echo "app/google-services.json absent — generating temporary CI-only default_web_client_id"
+            mkdir -p app/src/main/res/values
+            cat > app/src/main/res/values/ci_temp_google_services.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="default_web_client_id" translatable="false">ci-temp-client-id.apps.googleusercontent.com</string>
+          </resources>
+          EOF
+          fi
+
+      - name: Run debug unit and Robolectric tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Clean up temporary CI resource
+        if: always()
+        run: rm -f app/src/main/res/values/ci_temp_google_services.xml

@@ -7,7 +7,10 @@ import com.example.data.BookingRepository
 import com.example.data.CampaignRepository
 import com.example.data.CatalogRepository
 import com.example.data.friendlyErrorMessage
+import com.example.domain.logic.MutationOutcome
+import com.example.domain.logic.OFFLINE_QUEUED_MESSAGE
 import com.example.domain.logic.UiState
+import com.example.domain.logic.runWithOfflineTimeout
 import com.example.domain.model.AuditLog
 import com.example.domain.model.Booking
 import com.example.domain.model.BookingStatus
@@ -258,19 +261,34 @@ class FlashbookViewModel(
         _feedbackMessage.value = message
     }
 
+    private val queuedMutationTimestamps = mutableMapOf<String, Long>()
+
     private fun launchMutation(successMessage: String, block: suspend () -> Result<*>, onSuccess: () -> Unit = {}) {
         if (_busy.value) return
+        val now = System.currentTimeMillis()
+        val lastQueuedAt = queuedMutationTimestamps[successMessage]
+        if (lastQueuedAt != null && now - lastQueuedAt < 60_000L) {
+            postSuccess(OFFLINE_QUEUED_MESSAGE)
+            return
+        }
         viewModelScope.launch {
             _busy.value = true
             try {
-                block()
-                    .onSuccess {
-                        postSuccess(successMessage)
+                when (val outcome = runWithOfflineTimeout(successMessage = successMessage, block = block)) {
+                    is MutationOutcome.Success -> {
+                        queuedMutationTimestamps.remove(successMessage)
+                        postSuccess(outcome.message)
                         onSuccess()
                     }
-                    .onFailure { err ->
-                        postError(friendlyErrorMessage(err))
+                    is MutationOutcome.QueuedOffline -> {
+                        queuedMutationTimestamps[successMessage] = System.currentTimeMillis()
+                        postSuccess(outcome.message)
+                        // Keep dialog open with user's typed text until server acknowledges sync.
                     }
+                    is MutationOutcome.Failure -> {
+                        postError(friendlyErrorMessage(outcome.error))
+                    }
+                }
             } finally {
                 _busy.value = false
             }
@@ -303,12 +321,14 @@ class FlashbookViewModel(
         requiresQuoteApproval: Boolean,
         discountPercent: Double = 0.0,
         campaignId: String? = null,
+        customerPhone: String = "",
         onDone: () -> Unit = {},
     ) = launchMutation(
         successMessage = "Booking request submitted.",
         block = {
+            val phone = customerPhone.ifBlank { (userProfile.value as? UiState.Success)?.data?.phone.orEmpty() }
             bookingRepo.createBooking(
-                societyId, flatNumber, categoryId, packageId,
+                societyId, flatNumber, phone, categoryId, packageId,
                 preferredSlot, issueSummary, requiresQuoteApproval, discountPercent, campaignId,
             )
         },
@@ -361,6 +381,11 @@ class FlashbookViewModel(
     fun updatePaymentStatus(payment: PaymentRecord, newStatus: PaymentStatus, commissionPercent: Double = 15.0) = launchMutation(
         successMessage = "Payment marked ${newStatus.label}.",
         block = { bookingRepo.updatePaymentStatusAsAdmin(payment, newStatus, commissionPercent) },
+    )
+
+    fun confirmCashReceived(payment: PaymentRecord) = launchMutation(
+        successMessage = "Cash receipt confirmed. Waiting for admin verification.",
+        block = { bookingRepo.confirmCashReceived(payment) },
     )
 
     fun submitReview(booking: Booking, rating: Int, comment: String, onDone: () -> Unit = {}) = launchMutation(
@@ -463,10 +488,11 @@ class FlashbookViewModel(
         experienceYears: Int,
         verified: Boolean,
         commissionPercent: Double,
+        phone: String = "",
         onDone: () -> Unit = {},
     ) = launchMutation(
         successMessage = "Technician profile saved.",
-        block = { catalogRepo.upsertTechnicianProfile(techUid, displayName, specializations, experienceYears, verified, commissionPercent) },
+        block = { catalogRepo.upsertTechnicianProfile(techUid, displayName, specializations, experienceYears, verified, commissionPercent, phone) },
         onSuccess = onDone,
     )
 

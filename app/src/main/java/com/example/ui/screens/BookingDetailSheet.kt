@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -18,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.Button
@@ -43,6 +47,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.domain.logic.BookingStateMachine
@@ -81,8 +86,10 @@ fun BookingDetailScreen(
     onSubmitReview: (Int, String) -> Unit,
     onSubmitComplaint: (String, String) -> Unit,
     packageBasePrice: Double = 0.0,
+    onConfirmCashReceived: () -> Unit = {},
 ) {
     BackHandler(onBack = onBack)
+    val context = LocalContext.current
 
     var showComplaintForm by remember { mutableStateOf(false) }
     var complaintCategory by remember { mutableStateOf("Work Quality") }
@@ -140,6 +147,45 @@ fun BookingDetailScreen(
                     Text(packageName, style = MaterialTheme.typography.titleLarge)
                     Text("$societyName • Flat ${booking.flatNumber}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("Slot: ${booking.preferredSlot}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (role != UserRole.CUSTOMER && booking.customerPhone.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${booking.customerPhone.trim()}"))
+                                try {
+                                    context.startActivity(dialIntent)
+                                } catch (_: ActivityNotFoundException) {
+                                }
+                            },
+                            modifier = Modifier.testTag("call_customer_button"),
+                        ) {
+                            Icon(Icons.Outlined.Call, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Call Customer (${booking.customerPhone.trim()})")
+                        }
+                    }
+                    if (booking.technicianName.isNotBlank() || booking.technicianPhone.isNotBlank()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Text(
+                            text = if (booking.technicianName.isNotBlank()) "Assigned Technician: ${booking.technicianName}" else "Assigned Technician",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        if (booking.technicianPhone.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${booking.technicianPhone.trim()}"))
+                                    try {
+                                        context.startActivity(dialIntent)
+                                    } catch (_: ActivityNotFoundException) {
+                                    }
+                                },
+                                modifier = Modifier.testTag("call_technician_button"),
+                            ) {
+                                Icon(Icons.Outlined.Call, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Call Technician (${booking.technicianPhone.trim()})")
+                            }
+                        }
+                    }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Text("Reported Issue", style = MaterialTheme.typography.labelLarge)
                     Text(booking.issueSummary, style = MaterialTheme.typography.bodyMedium)
@@ -273,6 +319,90 @@ fun BookingDetailScreen(
                         if (payment.referenceCode.isNotBlank()) {
                             Text("Ref: ${payment.referenceCode}", style = MaterialTheme.typography.labelSmall)
                         }
+                        if (payment.techCashConfirmed) {
+                            Text(
+                                "Cash receipt confirmed by technician",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.testTag("cash_confirmed_label"),
+                            )
+                        } else if (role == UserRole.TECHNICIAN && payment.parsedMode == PaymentMode.CASH && payment.parsedStatus == PaymentStatus.PENDING) {
+                            Button(
+                                onClick = onConfirmCashReceived,
+                                enabled = !busy,
+                                modifier = Modifier.fillMaxWidth().testTag("tech_confirm_cash_button"),
+                            ) { Text("Confirm Cash Received") }
+                        }
+                    }
+                }
+            }
+
+            // Technician action: Can't Attend (REASSIGNMENT_REQUIRED)
+            if (role == UserRole.TECHNICIAN && BookingStateMachine.canRolePerform(
+                    UserRole.TECHNICIAN, booking.parsedStatus, BookingStatus.REASSIGNMENT_REQUIRED, booking.requiresQuoteApproval
+                )
+            ) {
+                OutlinedButton(
+                    onClick = { onTransition(BookingStatus.REASSIGNMENT_REQUIRED, null) },
+                    enabled = !busy,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.fillMaxWidth().testTag("detail_tech_cant_attend"),
+                ) { Text("Can't Attend (Request Reassign)") }
+            }
+
+            // Admin resolution controls so no booking gets stuck in DISPUTED, REFUND_PENDING, or REASSIGNMENT_REQUIRED
+            if (role == UserRole.ADMIN && booking.parsedStatus in setOf(
+                    BookingStatus.DISPUTED, BookingStatus.REFUND_PENDING, BookingStatus.REASSIGNMENT_REQUIRED
+                )
+            ) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary),
+                    shape = MaterialTheme.shapes.large,
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Admin Resolution Actions", style = MaterialTheme.typography.titleMedium)
+                        when (booking.parsedStatus) {
+                            BookingStatus.DISPUTED -> {
+                                Button(
+                                    onClick = { onTransition(BookingStatus.COMPLETED, null) },
+                                    enabled = !busy,
+                                    modifier = Modifier.fillMaxWidth().testTag("admin_resolve_completed"),
+                                ) { Text("Mark Completed") }
+                                OutlinedButton(
+                                    onClick = { onTransition(BookingStatus.REASSIGNMENT_REQUIRED, null) },
+                                    enabled = !busy,
+                                    modifier = Modifier.fillMaxWidth().testTag("admin_resolve_reassign"),
+                                ) { Text("Needs Reassignment") }
+                                OutlinedButton(
+                                    onClick = { onTransition(BookingStatus.REFUND_PENDING, null) },
+                                    enabled = !busy,
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                    modifier = Modifier.fillMaxWidth().testTag("admin_resolve_refund_pending"),
+                                ) { Text("Move to Refund Pending") }
+                            }
+                            BookingStatus.REFUND_PENDING -> {
+                                Button(
+                                    onClick = { onTransition(BookingStatus.REFUNDED, null) },
+                                    enabled = !busy,
+                                    modifier = Modifier.fillMaxWidth().testTag("admin_mark_refunded"),
+                                ) { Text("Mark Refunded") }
+                            }
+                            BookingStatus.REASSIGNMENT_REQUIRED -> {
+                                Text(
+                                    "Use Dispatch tab to assign a verified technician, or cancel this booking below.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                OutlinedButton(
+                                    onClick = { onTransition(BookingStatus.CANCELLED, null) },
+                                    enabled = !busy,
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                    modifier = Modifier.fillMaxWidth().testTag("admin_cancel_reassign"),
+                                ) { Text("Cancel Booking") }
+                            }
+                            else -> Unit
+                        }
                     }
                 }
             }
@@ -281,7 +411,7 @@ fun BookingDetailScreen(
             if (role == UserRole.CUSTOMER) {
                 val expectedPackagePayable = GroupDiscountCalculator.compute(packageBasePrice, booking.discountPercent).finalTotal
                 val payableAmount = quote?.finalTotal ?: booking.quotedAmount ?: expectedPackagePayable
-                val canEditPayment = payment == null || payment.parsedStatus == PaymentStatus.PENDING
+                val canEditPayment = payment == null || (payment.parsedStatus == PaymentStatus.PENDING && !payment.techCashConfirmed)
                 if (booking.parsedStatus in setOf(BookingStatus.COMPLETED, BookingStatus.REVIEWED) && payableAmount > 0.0) {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),

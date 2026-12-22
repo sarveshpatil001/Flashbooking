@@ -37,6 +37,10 @@ service cloud.firestore {
       return val is timestamp && val <= request.time;
     }
 
+    function isValidPhone(val) {
+      return val is string && val.matches('^[+]?[0-9][0-9\\- ]{8,13}[0-9]$');
+    }
+
     function isAdmin() {
       return isSignedIn() && (
         (request.auth.token.get('email_verified', false) == true &&
@@ -63,21 +67,18 @@ service cloud.firestore {
     }
 
     function isValidTransition(prev, next, requiresQuoteApproval) {
-      let allowed = {
-        'REQUESTED': ['ASSIGNED', 'CANCELLED'],
-        'ASSIGNED': requiresQuoteApproval ? ['INSPECTION', 'REASSIGNMENT_REQUIRED', 'CANCELLED'] : ['INSPECTION', 'SCHEDULED', 'REASSIGNMENT_REQUIRED', 'CANCELLED'],
-        'REASSIGNMENT_REQUIRED': ['ASSIGNED', 'CANCELLED'],
-        'INSPECTION': requiresQuoteApproval ? ['QUOTE_SUBMITTED', 'CANCELLED'] : ['QUOTE_SUBMITTED', 'SCHEDULED', 'CANCELLED'],
-        'QUOTE_SUBMITTED': ['CUSTOMER_APPROVED', 'REJECTED', 'CANCELLED'],
-        'REJECTED': ['CANCELLED', 'REASSIGNMENT_REQUIRED'],
-        'CUSTOMER_APPROVED': ['SCHEDULED', 'CANCELLED'],
-        'SCHEDULED': ['IN_PROGRESS', 'REASSIGNMENT_REQUIRED', 'CANCELLED'],
-        'IN_PROGRESS': ['COMPLETED', 'DISPUTED'],
-        'COMPLETED': ['REVIEWED', 'DISPUTED'],
-        'DISPUTED': ['REFUND_PENDING', 'COMPLETED', 'REASSIGNMENT_REQUIRED'],
-        'REFUND_PENDING': ['REFUNDED']
-      };
-      return prev in allowed && next in allowed[prev];
+      return (prev == 'REQUESTED' && next in ['ASSIGNED', 'CANCELLED']) ||
+             (prev == 'ASSIGNED' && (next in ['INSPECTION', 'REASSIGNMENT_REQUIRED', 'CANCELLED'] || (!requiresQuoteApproval && next == 'SCHEDULED'))) ||
+             (prev == 'REASSIGNMENT_REQUIRED' && next in ['ASSIGNED', 'CANCELLED']) ||
+             (prev == 'INSPECTION' && (next in ['QUOTE_SUBMITTED', 'CANCELLED'] || (!requiresQuoteApproval && next == 'SCHEDULED'))) ||
+             (prev == 'QUOTE_SUBMITTED' && next in ['CUSTOMER_APPROVED', 'REJECTED', 'CANCELLED']) ||
+             (prev == 'REJECTED' && next in ['CANCELLED', 'REASSIGNMENT_REQUIRED']) ||
+             (prev == 'CUSTOMER_APPROVED' && next in ['SCHEDULED', 'CANCELLED']) ||
+             (prev == 'SCHEDULED' && next in ['IN_PROGRESS', 'REASSIGNMENT_REQUIRED', 'CANCELLED']) ||
+             (prev == 'IN_PROGRESS' && next in ['COMPLETED', 'DISPUTED']) ||
+             (prev == 'COMPLETED' && next in ['REVIEWED', 'DISPUTED']) ||
+             (prev == 'DISPUTED' && next in ['REFUND_PENDING', 'COMPLETED', 'REASSIGNMENT_REQUIRED']) ||
+             (prev == 'REFUND_PENDING' && next == 'REFUNDED');
     }
 
     // --- Validation Blueprints ---
@@ -118,7 +119,8 @@ service cloud.firestore {
              data.available is bool &&
              data.ratingAvg is number && data.ratingAvg >= 0 && data.ratingAvg <= 5 &&
              data.completedJobs is int && data.completedJobs >= 0 &&
-             data.commissionPercent is number && data.commissionPercent >= 0 && data.commissionPercent <= 50;
+             data.commissionPercent is number && data.commissionPercent >= 0 && data.commissionPercent <= 50 &&
+             (!('phone' in data) || data.phone == '' || isValidPhone(data.phone));
     }
 
     function isValidCategory(data) {
@@ -141,13 +143,17 @@ service cloud.firestore {
     }
 
     function isValidBooking(data) {
-      return isNonEmptyString(data.bookingCode, 4, 40) &&
+      return data.bookingCode is string &&
+             data.bookingCode.matches('^FB-20[2-9][0-9]-[0-9]{4,6}$') &&
              isNonEmptyString(data.customerId, 1, 128) &&
              isValidId(data.societyId) &&
              isNonEmptyString(data.flatNumber, 1, 30) &&
+             (!('customerPhone' in data) || isValidPhone(data.customerPhone)) &&
              isValidId(data.categoryId) &&
              isValidId(data.packageId) &&
              isOptionalString(data, 'assignedTechnicianId', 128) &&
+             isOptionalString(data, 'technicianName', 80) &&
+             (!('technicianPhone' in data) || data.technicianPhone == '' || isValidPhone(data.technicianPhone)) &&
              isOptionalString(data, 'campaignId', 128) &&
              isValidBookingStatus(data.status) &&
              isNonEmptyString(data.preferredSlot, 3, 80) &&
@@ -157,6 +163,72 @@ service cloud.firestore {
              data.requiresQuoteApproval is bool &&
              isValidPaymentStatus(data.paymentStatus) &&
              isOptionalString(data, 'completionNotes', 1000);
+    }
+
+    function isValidAdminBookingUpdate(inc, ex) {
+      let affected = inc.diff(ex).affectedKeys();
+      let techId = inc.get('assignedTechnicianId', '');
+      let checkName = ('technicianName' in affected) && inc.get('technicianName', '') != '';
+      let checkPhone = ('technicianPhone' in affected) && inc.get('technicianPhone', '') != '';
+      let techDoc = (checkName || checkPhone) && techId != '' ?
+        get(/databases/$(database)/documents/technician_profiles/$(techId)).data : {};
+      return isValidBooking(inc) &&
+             inc.bookingCode == ex.bookingCode &&
+             inc.customerId == ex.customerId &&
+             inc.societyId == ex.societyId &&
+             inc.categoryId == ex.categoryId &&
+             inc.packageId == ex.packageId &&
+             inc.requiresQuoteApproval == ex.requiresQuoteApproval &&
+             inc.createdAt == ex.createdAt &&
+             (!('assignedTechnicianId' in affected) || techId == '' || isVerifiedTech(techId)) &&
+             (!checkName || (techId != '' && inc.technicianName == techDoc.displayName)) &&
+             (!checkPhone || (techId != '' && inc.technicianPhone == techDoc.get('phone', '')));
+    }
+
+    function isValidCustomerBookingUpdate(bookingId, inc, ex) {
+      let affected = inc.diff(ex).affectedKeys();
+      let prev = ex.status;
+      let next = inc.status;
+      return affected.hasOnly(['status', 'updatedAt']) &&
+             isValidTransition(prev, next, ex.requiresQuoteApproval) &&
+             (
+               (next == 'CANCELLED' && prev != 'REASSIGNMENT_REQUIRED') ||
+               next in ['REVIEWED', 'DISPUTED'] ||
+               (prev == 'QUOTE_SUBMITTED' &&
+                next in ['CUSTOMER_APPROVED', 'REJECTED'] &&
+                getAfter(/databases/$(database)/documents/repair_quotes/$(bookingId)).data.status ==
+                  (next == 'CUSTOMER_APPROVED' ? 'APPROVED' : 'REJECTED'))
+             );
+    }
+
+    function isValidTechBookingUpdate(bookingId, inc, ex, uid) {
+      let affected = inc.diff(ex).affectedKeys();
+      let prev = ex.status;
+      let next = inc.status;
+      return isVerifiedTech(uid) &&
+             isValidTransition(prev, next, ex.requiresQuoteApproval) &&
+             (
+               (next in ['INSPECTION', 'SCHEDULED', 'IN_PROGRESS', 'REASSIGNMENT_REQUIRED'] &&
+                affected.hasOnly(['status', 'updatedAt'])) ||
+               (next == 'QUOTE_SUBMITTED' &&
+                affected.hasOnly(['status', 'quotedAmount', 'updatedAt']) &&
+                inc.quotedAmount is number && inc.quotedAmount >= 0 && inc.quotedAmount <= 1000000 &&
+                existsAfter(/databases/$(database)/documents/repair_quotes/$(bookingId)) &&
+                approxEqual(inc.quotedAmount, getAfter(/databases/$(database)/documents/repair_quotes/$(bookingId)).data.finalTotal)) ||
+               (next == 'COMPLETED' &&
+                affected.hasOnly(['status', 'completionNotes', 'updatedAt']) &&
+                isOptionalString(inc, 'completionNotes', 1000))
+             );
+    }
+
+    function isValidBookingUpdate(bookingId, inc, ex, uid) {
+      return isAdmin()
+        ? isValidAdminBookingUpdate(inc, ex)
+        : (ex.customerId == uid
+            ? isValidCustomerBookingUpdate(bookingId, inc, ex)
+            : (ex.get('assignedTechnicianId', '') == uid
+                ? isValidTechBookingUpdate(bookingId, inc, ex, uid)
+                : false));
     }
 
     function isValidAssignment(data) {
@@ -223,7 +295,19 @@ service cloud.firestore {
              data.commissionAmount is number && data.commissionAmount >= 0 && data.commissionAmount <= data.amount &&
              data.mode in ['CASH', 'UPI_REF'] &&
              isOptionalString(data, 'referenceCode', 80) &&
-             isValidPaymentStatus(data.status);
+             isValidPaymentStatus(data.status) &&
+             (!('techCashConfirmed' in data) || data.techCashConfirmed is bool);
+    }
+
+    function hasValidUpiClaim(paymentId, data) {
+      let ref = data.get('referenceCode', '');
+      return data.mode != 'UPI_REF' || (
+        ref is string &&
+        ref.matches('^[A-Z0-9_-]{4,64}$') &&
+        existsAfter(/databases/$(database)/documents/upi_references/$(ref)) &&
+        getAfter(/databases/$(database)/documents/upi_references/$(ref)).data.bookingId == paymentId &&
+        getAfter(/databases/$(database)/documents/upi_references/$(ref)).data.claimedBy == request.auth.uid
+      );
     }
 
     function isValidReview(data) {
@@ -253,6 +337,66 @@ service cloud.firestore {
              data.read is bool;
     }
 
+    function bookingStatusLabel(status) {
+      let labels = {
+        'REQUESTED': 'Requested',
+        'ASSIGNED': 'Assigned',
+        'INSPECTION': 'Inspection',
+        'QUOTE_SUBMITTED': 'Quote Submitted',
+        'CUSTOMER_APPROVED': 'Quote Approved',
+        'SCHEDULED': 'Scheduled',
+        'IN_PROGRESS': 'In Progress',
+        'COMPLETED': 'Completed',
+        'REVIEWED': 'Reviewed',
+        'CANCELLED': 'Cancelled',
+        'REJECTED': 'Quote Rejected',
+        'REASSIGNMENT_REQUIRED': 'Reassign Needed',
+        'DISPUTED': 'Disputed',
+        'REFUND_PENDING': 'Refund Pending',
+        'REFUNDED': 'Refunded'
+      };
+      return status in labels ? labels[status] : '';
+    }
+
+    function isValidTemplatedBookingNotification(data, uid) {
+      let hasBooking = 'bookingId' in data &&
+        isValidId(data.bookingId) &&
+        exists(/databases/$(database)/documents/bookings/$(data.bookingId));
+      let bk = hasBooking ? get(/databases/$(database)/documents/bookings/$(data.bookingId)).data : {};
+      let assignedTech = hasBooking ? bk.get('assignedTechnicianId', '') : '';
+      let isAssignedTech = hasBooking && assignedTech != '' && assignedTech == uid && isVerifiedTech(uid);
+      let isCustomer = hasBooking && bk.customerId == uid;
+      let statusLabel = hasBooking ? bookingStatusLabel(bk.status) : '';
+      let techToCustomer = isAssignedTech && data.recipientId == bk.customerId && (
+        (data.type == 'STATUS' &&
+         bk.status in ['INSPECTION', 'SCHEDULED', 'IN_PROGRESS', 'COMPLETED', 'REASSIGNMENT_REQUIRED'] &&
+         data.title == bk.bookingCode + ': ' + statusLabel &&
+         data.message == 'Your booking status updated to ' + statusLabel + '.') ||
+        (data.type == 'INSPECTION' &&
+         bk.status == 'INSPECTION' &&
+         exists(/databases/$(database)/documents/inspection_reports/$(data.bookingId)) &&
+         data.title == 'Inspection Complete' &&
+         data.message == 'Report added for ' + bk.bookingCode + '. Review findings before repair.') ||
+        (data.type == 'QUOTE' &&
+         bk.status == 'QUOTE_SUBMITTED' &&
+         'quotedAmount' in bk &&
+         data.title == 'Repair Quote Ready' &&
+         data.message == 'Approve quote of ₹' + string(int(math.round(bk.quotedAmount))) + ' for ' + bk.bookingCode + '.')
+      );
+      let customerToTech = isCustomer && assignedTech != '' && data.recipientId == assignedTech && (
+        (data.type == 'QUOTE' && bk.status == 'CUSTOMER_APPROVED' &&
+         data.title == 'Quote Approved' &&
+         data.message == 'Customer approved your quote on ' + bk.bookingCode + '.') ||
+        (data.type == 'QUOTE' && bk.status == 'REJECTED' &&
+         data.title == 'Quote Rejected' &&
+         data.message == 'Customer rejected your quote on ' + bk.bookingCode + '.') ||
+        (data.type == 'STATUS' && bk.status == 'CANCELLED' &&
+         data.title == bk.bookingCode + ': Cancelled' &&
+         data.message == 'Customer cancelled booking ' + bk.bookingCode + '.')
+      );
+      return hasBooking && (techToCustomer || customerToTech);
+    }
+
     function isValidAuditLog(data) {
       return isNonEmptyString(data.actorUid, 1, 128) &&
              isNonEmptyString(data.actorRole, 2, 30) &&
@@ -268,8 +412,40 @@ service cloud.firestore {
       return a >= (b - 0.05) && a <= (b + 0.05);
     }
 
-    function hasSocietyMembership(uid, societyId) {
-      return exists(/databases/$(database)/documents/society_memberships/$(uid + '_' + societyId));
+    function isVerifiedSocietyMember(uid, societyId) {
+      let memPath = /databases/$(database)/documents/society_memberships/$(uid + '_' + societyId);
+      return exists(memPath) && get(memPath).data.status == 'VERIFIED';
+    }
+
+    function verifiedMemberFlat(uid, societyId) {
+      let mem = get(/databases/$(database)/documents/society_memberships/$(uid + '_' + societyId)).data;
+      return mem.wing + '-' + mem.flatNumber;
+    }
+
+    function isVerifiedTech(uid) {
+      let userPath = /databases/$(database)/documents/users/$(uid);
+      let techPath = /databases/$(database)/documents/technician_profiles/$(uid);
+      return uid != '' &&
+        exists(userPath) && get(userPath).data.role == 'TECHNICIAN' &&
+        exists(techPath) && get(techPath).data.verified == true;
+    }
+
+    function idEndsWithUid(docId, uid) {
+      let suffix = '_' + uid;
+      return docId.size() > suffix.size() && docId[docId.size() - suffix.size() : docId.size()] == suffix;
+    }
+
+    function idStartsWithUid(docId, uid) {
+      let prefix = uid + '_';
+      return docId.size() > prefix.size() && docId[0 : prefix.size()] == prefix;
+    }
+
+    function canGetMissingComplaint(complaintId, uid) {
+      let suffix = '_' + uid;
+      let bkId = complaintId.size() > suffix.size() ? complaintId[0 : complaintId.size() - suffix.size()] : '';
+      return idEndsWithUid(complaintId, uid) &&
+        exists(/databases/$(database)/documents/bookings/$(bkId)) &&
+        get(/databases/$(database)/documents/bookings/$(bkId)).data.customerId == uid;
     }
 
     function isValidQuoteForBooking(data, bk) {
@@ -293,13 +469,47 @@ service cloud.firestore {
              data.commissionAmount == 0;
     }
 
+    function isCustomerAuditEntityOwner(data, uid) {
+      let id = data.entityId;
+      return isValidId(id) && (
+        (data.action in ['BOOKING_CREATED', 'STATUS_CHANGED'] && data.entityType == 'Booking' &&
+         exists(/databases/$(database)/documents/bookings/$(id)) &&
+         get(/databases/$(database)/documents/bookings/$(id)).data.customerId == uid) ||
+        (data.action in ['QUOTE_APPROVED', 'QUOTE_REJECTED'] && data.entityType == 'RepairQuote' &&
+         exists(/databases/$(database)/documents/repair_quotes/$(id)) &&
+         get(/databases/$(database)/documents/repair_quotes/$(id)).data.customerId == uid) ||
+        (data.action == 'REVIEW_SUBMITTED' && data.entityType == 'Review' &&
+         exists(/databases/$(database)/documents/reviews/$(id)) &&
+         get(/databases/$(database)/documents/reviews/$(id)).data.customerId == uid) ||
+        (data.action == 'COMPLAINT_FILED' && data.entityType == 'Complaint' &&
+         exists(/databases/$(database)/documents/complaints/$(id)) &&
+         get(/databases/$(database)/documents/complaints/$(id)).data.customerId == uid) ||
+        (data.action == 'SOCIETY_JOINED' && data.entityType == 'SocietyMembership' &&
+         exists(/databases/$(database)/documents/society_memberships/$(id)) &&
+         get(/databases/$(database)/documents/society_memberships/$(id)).data.userId == uid) ||
+        (data.action == 'CAMPAIGN_JOINED' && data.entityType == 'GroupBookingCampaign' &&
+         exists(/databases/$(database)/documents/group_booking_participants/$(id + '_' + uid)))
+      );
+    }
+
+    function isTechAuditEntityOwner(data, uid) {
+      let id = data.entityId;
+      return isValidId(id) && isVerifiedTech(uid) && (
+        (data.action == 'STATUS_CHANGED' && data.entityType == 'Booking' &&
+         exists(/databases/$(database)/documents/bookings/$(id)) &&
+         get(/databases/$(database)/documents/bookings/$(id)).data.get('assignedTechnicianId', '') == uid) ||
+        (data.action == 'INSPECTION_SUBMITTED' && data.entityType == 'InspectionReport' &&
+         exists(/databases/$(database)/documents/inspection_reports/$(id)) &&
+         get(/databases/$(database)/documents/inspection_reports/$(id)).data.technicianId == uid) ||
+        (data.action == 'QUOTE_SUBMITTED' && data.entityType == 'RepairQuote' &&
+         exists(/databases/$(database)/documents/repair_quotes/$(id)) &&
+         get(/databases/$(database)/documents/repair_quotes/$(id)).data.technicianId == uid)
+      );
+    }
+
     function isAllowedNonAdminAuditLog(data) {
-      let customerActions = ['BOOKING_CREATED', 'STATUS_CHANGED', 'QUOTE_APPROVED', 'QUOTE_REJECTED', 'REVIEW_SUBMITTED', 'COMPLAINT_FILED', 'SOCIETY_JOINED', 'CAMPAIGN_JOINED'];
-      let techActions = ['STATUS_CHANGED', 'INSPECTION_SUBMITTED', 'QUOTE_SUBMITTED'];
-      let hasUserDoc = exists(/databases/$(database)/documents/users/$(request.auth.uid));
-      let userRole = hasUserDoc ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role : 'CUSTOMER';
-      return (data.actorRole == 'CUSTOMER' && data.action in customerActions) ||
-             (data.actorRole == 'TECHNICIAN' && userRole == 'TECHNICIAN' && data.action in techActions);
+      return (data.actorRole == 'CUSTOMER' && isCustomerAuditEntityOwner(data, request.auth.uid)) ||
+             (data.actorRole == 'TECHNICIAN' && isTechAuditEntityOwner(data, request.auth.uid));
     }
 
     // --- Collections ---
@@ -333,7 +543,10 @@ service cloud.firestore {
                           incoming().role == existing().role &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'activeSocietyId', 'updatedAt'])) ||
                          (isAdmin() &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'activeSocietyId', 'role', 'updatedAt']))
+                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'activeSocietyId', 'role', 'updatedAt']) &&
+                          (!(existing().role == 'TECHNICIAN' && incoming().role != 'TECHNICIAN' &&
+                             exists(/databases/$(database)/documents/technician_profiles/$(userId))) ||
+                           getAfter(/databases/$(database)/documents/technician_profiles/$(userId)).data.verified == false))
                        );
 
       allow delete: if isAdmin();
@@ -365,7 +578,11 @@ service cloud.firestore {
     }
 
     match /society_memberships/{membershipId} {
-      allow get: if isSignedIn() && isValidId(membershipId) && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(membershipId) && (
+        isAdmin() ||
+        (resource == null && idStartsWithUid(membershipId, request.auth.uid)) ||
+        (resource != null && existing().userId == request.auth.uid)
+      );
       allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
       allow create: if isSignedIn() && isValidId(membershipId) && isValidMembership(incoming()) &&
                        incoming().userId == request.auth.uid &&
@@ -381,8 +598,13 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        isValidTimestamp(incoming().updatedAt) && (
                          (existing().userId == request.auth.uid &&
-                          incoming().status == existing().status &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['wing', 'flatNumber', 'updatedAt'])) ||
+                          incoming().diff(existing()).affectedKeys().hasOnly(['wing', 'flatNumber', 'status', 'updatedAt']) &&
+                          (
+                            ((incoming().wing != existing().wing || incoming().flatNumber != existing().flatNumber) &&
+                             incoming().status == 'PENDING') ||
+                            (incoming().wing == existing().wing && incoming().flatNumber == existing().flatNumber &&
+                             (incoming().status == existing().status || incoming().status == 'PENDING'))
+                          )) ||
                          (isAdmin() &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['wing', 'flatNumber', 'status', 'updatedAt']))
                        );
@@ -395,7 +617,7 @@ service cloud.firestore {
       allow create: if isAdmin() && isValidId(techUid) && isValidTechProfile(incoming()) &&
                        incoming().userId == techUid &&
                        incoming().keys().hasAll(['userId', 'displayName', 'specializations', 'experienceYears', 'verified', 'available', 'ratingAvg', 'completedJobs', 'commissionPercent', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'specializations', 'experienceYears', 'verified', 'available', 'ratingAvg', 'completedJobs', 'commissionPercent', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'phone', 'specializations', 'experienceYears', 'verified', 'available', 'ratingAvg', 'completedJobs', 'commissionPercent', 'createdAt', 'updatedAt']) &&
                        isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
       allow update: if isSignedIn() && isValidId(techUid) && isValidTechProfile(incoming()) &&
                        incoming().userId == existing().userId &&
@@ -406,9 +628,9 @@ service cloud.firestore {
                           incoming().ratingAvg == existing().ratingAvg &&
                           incoming().completedJobs == existing().completedJobs &&
                           incoming().commissionPercent == existing().commissionPercent &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'specializations', 'experienceYears', 'available', 'updatedAt'])) ||
+                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'specializations', 'experienceYears', 'available', 'updatedAt'])) ||
                          (isAdmin() &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'specializations', 'experienceYears', 'verified', 'available', 'ratingAvg', 'completedJobs', 'commissionPercent', 'updatedAt']))
+                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'specializations', 'experienceYears', 'verified', 'available', 'ratingAvg', 'completedJobs', 'commissionPercent', 'updatedAt']))
                        );
       allow delete: if isAdmin();
     }
@@ -443,13 +665,16 @@ service cloud.firestore {
 
     match /bookings/{bookingId} {
       allow get: if isSignedIn() && isValidId(bookingId) && (
-        existing().customerId == request.auth.uid ||
-        existing().get('assignedTechnicianId', '') == request.auth.uid ||
-        isAdmin()
+        isAdmin() ||
+        (resource == null && idEndsWithUid(bookingId, request.auth.uid)) ||
+        (resource != null && (
+          existing().customerId == request.auth.uid ||
+          (existing().get('assignedTechnicianId', '') == request.auth.uid && isVerifiedTech(request.auth.uid))
+        ))
       );
       allow list: if isSignedIn() && (
         existing().customerId == request.auth.uid ||
-        existing().assignedTechnicianId == request.auth.uid ||
+        (existing().assignedTechnicianId == request.auth.uid && isVerifiedTech(request.auth.uid)) ||
         isAdmin()
       );
 
@@ -459,9 +684,14 @@ service cloud.firestore {
                        incoming().paymentStatus == 'PENDING' &&
                        !('assignedTechnicianId' in incoming()) &&
                        !('quotedAmount' in incoming()) &&
-                       incoming().keys().hasAll(['bookingCode', 'customerId', 'societyId', 'flatNumber', 'categoryId', 'packageId', 'status', 'preferredSlot', 'issueSummary', 'discountPercent', 'requiresQuoteApproval', 'paymentStatus', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['bookingCode', 'customerId', 'societyId', 'flatNumber', 'categoryId', 'packageId', 'campaignId', 'status', 'preferredSlot', 'issueSummary', 'discountPercent', 'requiresQuoteApproval', 'paymentStatus', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasAll(['bookingCode', 'customerId', 'societyId', 'flatNumber', 'customerPhone', 'categoryId', 'packageId', 'status', 'preferredSlot', 'issueSummary', 'discountPercent', 'requiresQuoteApproval', 'paymentStatus', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['bookingCode', 'customerId', 'societyId', 'flatNumber', 'customerPhone', 'categoryId', 'packageId', 'campaignId', 'status', 'preferredSlot', 'issueSummary', 'discountPercent', 'requiresQuoteApproval', 'paymentStatus', 'createdAt', 'updatedAt']) &&
                        isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt) &&
+                       isValidPhone(incoming().customerPhone) &&
+                       exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                       incoming().customerPhone == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('phone', '') &&
+                       isVerifiedSocietyMember(request.auth.uid, incoming().societyId) &&
+                       incoming().flatNumber == verifiedMemberFlat(request.auth.uid, incoming().societyId) &&
                        get(/databases/$(database)/documents/societies/$(incoming().societyId)).data.active == true &&
                        get(/databases/$(database)/documents/service_categories/$(incoming().categoryId)).data.active == true &&
                        get(/databases/$(database)/documents/service_packages/$(incoming().packageId)).data.active == true &&
@@ -478,7 +708,8 @@ service cloud.firestore {
                            (
                              incoming().discountPercent == 0 ||
                              (
-                               exists(/databases/$(database)/documents/group_booking_participants/$(incoming().campaignId + '_' + request.auth.uid)) &&
+                               bookingId == incoming().campaignId + '_' + request.auth.uid &&
+                               existsAfter(/databases/$(database)/documents/group_booking_participants/$(incoming().campaignId + '_' + request.auth.uid)) &&
                                get(/databases/$(database)/documents/group_booking_campaigns/$(incoming().campaignId)).data.status in ['OPEN', 'LOCKED'] &&
                                get(/databases/$(database)/documents/group_booking_campaigns/$(incoming().campaignId)).data.participantCount >=
                                  get(/databases/$(database)/documents/group_booking_campaigns/$(incoming().campaignId)).data.minParticipants &&
@@ -489,51 +720,12 @@ service cloud.firestore {
                          )
                        );
 
-      // Admin full lifecycle override (still schema-validated)
-      allow update: if isAdmin() &&
+      // Single identity-first update rule: evaluates only the matching role branch
+      allow update: if isSignedIn() &&
+                       resource != null &&
                        isValidId(bookingId) &&
-                       isValidTimestamp(incoming().updatedAt) &&
-                       isValidBooking(incoming()) &&
-                       incoming().bookingCode == existing().bookingCode &&
-                       incoming().customerId == existing().customerId &&
-                       incoming().societyId == existing().societyId &&
-                       incoming().categoryId == existing().categoryId &&
-                       incoming().packageId == existing().packageId &&
-                       incoming().requiresQuoteApproval == existing().requiresQuoteApproval &&
-                       incoming().createdAt == existing().createdAt;
-
-      // Customer role-gated transitions
-      allow update: if isSignedIn() &&
-                       existing().customerId == request.auth.uid &&
-                       isValidTimestamp(incoming().updatedAt) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
-                       isValidTransition(existing().status, incoming().status, existing().requiresQuoteApproval) &&
-                       (
-                         (incoming().status == 'CANCELLED' && !(existing().status in ['SCHEDULED', 'REASSIGNMENT_REQUIRED'])) ||
-                         incoming().status in ['REVIEWED', 'DISPUTED'] ||
-                         (existing().status == 'QUOTE_SUBMITTED' &&
-                          incoming().status in ['CUSTOMER_APPROVED', 'REJECTED'] &&
-                          getAfter(/databases/$(database)/documents/repair_quotes/$(bookingId)).data.status ==
-                            (incoming().status == 'CUSTOMER_APPROVED' ? 'APPROVED' : 'REJECTED'))
-                       );
-
-      // Assigned technician role-gated transitions
-      allow update: if isSignedIn() &&
-                       existing().get('assignedTechnicianId', '') == request.auth.uid &&
-                       isValidTimestamp(incoming().updatedAt) &&
-                       isValidTransition(existing().status, incoming().status, existing().requiresQuoteApproval) &&
-                       (
-                         (incoming().status in ['INSPECTION', 'SCHEDULED', 'IN_PROGRESS'] &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
-                         (incoming().status == 'QUOTE_SUBMITTED' &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'quotedAmount', 'updatedAt']) &&
-                          incoming().quotedAmount is number && incoming().quotedAmount >= 0 && incoming().quotedAmount <= 1000000 &&
-                          existsAfter(/databases/$(database)/documents/repair_quotes/$(bookingId)) &&
-                          approxEqual(incoming().quotedAmount, getAfter(/databases/$(database)/documents/repair_quotes/$(bookingId)).data.finalTotal)) ||
-                         (incoming().status == 'COMPLETED' &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'completionNotes', 'updatedAt']) &&
-                          isOptionalString(incoming(), 'completionNotes', 1000))
-                       );
+                       isValidTimestamp(request.resource.data.updatedAt) &&
+                       isValidBookingUpdate(bookingId, request.resource.data, resource.data, request.auth.uid);
 
       allow delete: if isAdmin();
     }
@@ -542,6 +734,7 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(assignmentId) && (existing().technicianId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().technicianId == request.auth.uid || isAdmin());
       allow create: if isAdmin() && isValidId(assignmentId) && isValidAssignment(incoming()) &&
+                       isVerifiedTech(incoming().technicianId) &&
                        incoming().keys().hasAll(['bookingId', 'technicianId', 'assignedByUid', 'active', 'assignedAt']) &&
                        incoming().keys().hasOnly(['bookingId', 'technicianId', 'assignedByUid', 'active', 'notes', 'assignedAt']) &&
                        isValidTimestamp(incoming().assignedAt);
@@ -553,9 +746,12 @@ service cloud.firestore {
 
     match /inspection_reports/{reportId} {
       allow get: if isSignedIn() && isValidId(reportId) && (
-        existing().customerId == request.auth.uid ||
-        existing().technicianId == request.auth.uid ||
-        isAdmin()
+        isAdmin() ||
+        (resource == null &&
+         exists(/databases/$(database)/documents/bookings/$(reportId)) &&
+         isVerifiedTech(request.auth.uid) &&
+         get(/databases/$(database)/documents/bookings/$(reportId)).data.get('assignedTechnicianId', '') == request.auth.uid) ||
+        (resource != null && (existing().customerId == request.auth.uid || existing().technicianId == request.auth.uid))
       );
       allow list: if isSignedIn() && (
         existing().customerId == request.auth.uid ||
@@ -570,6 +766,7 @@ service cloud.firestore {
                          isAdmin() ||
                          (reportId == incoming().bookingId &&
                           incoming().technicianId == request.auth.uid &&
+                          isVerifiedTech(request.auth.uid) &&
                           get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.get('assignedTechnicianId', '') == request.auth.uid &&
                           get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.customerId == incoming().customerId &&
                           get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.status == 'INSPECTION')
@@ -582,6 +779,7 @@ service cloud.firestore {
                        isValidTimestamp(incoming().updatedAt) &&
                        (isAdmin() || (
                          existing().technicianId == request.auth.uid &&
+                         isVerifiedTech(request.auth.uid) &&
                          get(/databases/$(database)/documents/bookings/$(existing().bookingId)).data.get('assignedTechnicianId', '') == request.auth.uid &&
                          get(/databases/$(database)/documents/bookings/$(existing().bookingId)).data.status == 'INSPECTION'
                        )) &&
@@ -609,6 +807,7 @@ service cloud.firestore {
                          isAdmin() ||
                          (quoteId == incoming().bookingId &&
                           incoming().technicianId == request.auth.uid &&
+                          isVerifiedTech(request.auth.uid) &&
                           get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.get('assignedTechnicianId', '') == request.auth.uid &&
                           get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.customerId == incoming().customerId &&
                           get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.status == 'INSPECTION' &&
@@ -628,6 +827,7 @@ service cloud.firestore {
                           getAfter(/databases/$(database)/documents/bookings/$(existing().bookingId)).data.status ==
                             (incoming().status == 'APPROVED' ? 'CUSTOMER_APPROVED' : 'REJECTED')) ||
                          (existing().technicianId == request.auth.uid &&
+                          isVerifiedTech(request.auth.uid) &&
                           existing().status == 'PENDING' &&
                           incoming().status == 'PENDING' &&
                           get(/databases/$(database)/documents/bookings/$(existing().bookingId)).data.get('assignedTechnicianId', '') == request.auth.uid &&
@@ -663,7 +863,11 @@ service cloud.firestore {
     }
 
     match /group_booking_participants/{participantId} {
-      allow get: if isSignedIn() && isValidId(participantId) && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(participantId) && (
+        isAdmin() ||
+        (resource == null && idEndsWithUid(participantId, request.auth.uid)) ||
+        (resource != null && existing().userId == request.auth.uid)
+      );
       allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
       allow create: if isSignedIn() && isValidId(participantId) && isValidCampaignParticipant(incoming()) &&
                        incoming().userId == request.auth.uid &&
@@ -674,13 +878,15 @@ service cloud.firestore {
                        exists(/databases/$(database)/documents/group_booking_campaigns/$(incoming().campaignId)) &&
                        get(/databases/$(database)/documents/group_booking_campaigns/$(incoming().campaignId)).data.status == 'OPEN' &&
                        get(/databases/$(database)/documents/group_booking_campaigns/$(incoming().campaignId)).data.societyId == incoming().societyId &&
-                       hasSocietyMembership(request.auth.uid, incoming().societyId) &&
+                       isVerifiedSocietyMember(request.auth.uid, incoming().societyId) &&
+                       incoming().flatNumber == verifiedMemberFlat(request.auth.uid, incoming().societyId) &&
                        getAfter(/databases/$(database)/documents/group_booking_campaigns/$(incoming().campaignId)).data.participantCount ==
                          get(/databases/$(database)/documents/group_booking_campaigns/$(incoming().campaignId)).data.participantCount + 1;
       allow delete: if isSignedIn() && isValidId(participantId) && (
         isAdmin() ||
         (existing().userId == request.auth.uid &&
          get(/databases/$(database)/documents/group_booking_campaigns/$(existing().campaignId)).data.status == 'OPEN' &&
+         !existsAfter(/databases/$(database)/documents/bookings/$(existing().campaignId + '_' + request.auth.uid)) &&
          getAfter(/databases/$(database)/documents/group_booking_campaigns/$(existing().campaignId)).data.participantCount ==
            get(/databases/$(database)/documents/group_booking_campaigns/$(existing().campaignId)).data.participantCount - 1)
       );
@@ -688,9 +894,11 @@ service cloud.firestore {
 
     match /payments/{paymentId} {
       allow get: if isSignedIn() && isValidId(paymentId) && (
-        existing().customerId == request.auth.uid ||
-        existing().get('technicianId', '') == request.auth.uid ||
-        isAdmin()
+        isAdmin() ||
+        (resource == null &&
+         exists(/databases/$(database)/documents/bookings/$(paymentId)) &&
+         get(/databases/$(database)/documents/bookings/$(paymentId)).data.customerId == request.auth.uid) ||
+        (resource != null && (existing().customerId == request.auth.uid || existing().get('technicianId', '') == request.auth.uid))
       );
       allow list: if isSignedIn() && (
         existing().customerId == request.auth.uid ||
@@ -706,7 +914,8 @@ service cloud.firestore {
                        (
                          isAdmin() ||
                          (incoming().customerId == request.auth.uid &&
-                          isValidCustomerPaymentCreate(incoming()))
+                          isValidCustomerPaymentCreate(incoming()) &&
+                          hasValidUpiClaim(paymentId, incoming()))
                        );
       allow update: if isSignedIn() && isValidId(paymentId) && isValidPayment(incoming()) &&
                        incoming().bookingId == existing().bookingId &&
@@ -716,17 +925,48 @@ service cloud.firestore {
                          isAdmin() ||
                          (existing().customerId == request.auth.uid &&
                           existing().status == 'PENDING' &&
+                          existing().get('techCashConfirmed', false) == false &&
                           incoming().status == 'PENDING' &&
                           incoming().amount == existing().amount &&
                           incoming().commissionAmount == existing().commissionAmount &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['mode', 'referenceCode', 'updatedAt']))
+                          incoming().diff(existing()).affectedKeys().hasOnly(['mode', 'referenceCode', 'updatedAt']) &&
+                          hasValidUpiClaim(paymentId, incoming())) ||
+                         (existing().get('technicianId', '') == request.auth.uid &&
+                          isVerifiedTech(request.auth.uid) &&
+                          existing().mode == 'CASH' &&
+                          existing().status == 'PENDING' &&
+                          incoming().status == 'PENDING' &&
+                          incoming().techCashConfirmed == true &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['techCashConfirmed', 'updatedAt']) &&
+                          get(/databases/$(database)/documents/bookings/$(paymentId)).data.get('assignedTechnicianId', '') == request.auth.uid)
                        );
       allow delete: if isAdmin();
     }
 
+    match /upi_references/{refId} {
+      allow get: if isSignedIn() && isValidId(refId) && (
+        isAdmin() ||
+        resource == null ||
+        existing().claimedBy == request.auth.uid
+      );
+      allow list: if isAdmin();
+      allow create: if isSignedIn() &&
+                       refId.matches('^[A-Z0-9_-]{4,64}$') &&
+                       !exists(/databases/$(database)/documents/upi_references/$(refId)) &&
+                       incoming().keys().hasAll(['bookingId', 'claimedBy', 'createdAt']) &&
+                       incoming().keys().hasOnly(['bookingId', 'claimedBy', 'createdAt']) &&
+                       incoming().claimedBy == request.auth.uid &&
+                       isValidId(incoming().bookingId) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       getAfter(/databases/$(database)/documents/payments/$(incoming().bookingId)).data.mode == 'UPI_REF' &&
+                       getAfter(/databases/$(database)/documents/payments/$(incoming().bookingId)).data.referenceCode == refId &&
+                       getAfter(/databases/$(database)/documents/payments/$(incoming().bookingId)).data.customerId == request.auth.uid;
+      allow update, delete: if false;
+    }
+
     match /reviews/{reviewId} {
       allow get: if isSignedIn() && isValidId(reviewId);
-      allow list: if isSignedIn();
+      allow list: if isSignedIn() && (isAdmin() || existing().customerId == request.auth.uid || existing().technicianId == request.auth.uid);
       allow create: if isSignedIn() && isValidId(reviewId) && isValidReview(incoming()) &&
                        incoming().customerId == request.auth.uid &&
                        reviewId == incoming().bookingId + '_' + request.auth.uid &&
@@ -741,14 +981,18 @@ service cloud.firestore {
     }
 
     match /complaints/{complaintId} {
-      allow get: if isSignedIn() && isValidId(complaintId) && (existing().customerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(complaintId) && (
+        isAdmin() ||
+        (resource == null && canGetMissingComplaint(complaintId, request.auth.uid)) ||
+        (resource != null && existing().customerId == request.auth.uid)
+      );
       allow list: if isSignedIn() && (existing().customerId == request.auth.uid || isAdmin());
       allow create: if isSignedIn() && isValidId(complaintId) && isValidComplaint(incoming()) &&
                        incoming().customerId == request.auth.uid &&
                        complaintId == incoming().bookingId + '_' + request.auth.uid &&
                        incoming().status == 'OPEN' &&
                        incoming().keys().hasAll(['bookingId', 'customerId', 'category', 'description', 'status', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['bookingId', 'customerId', 'technicianId', 'category', 'description', 'status', 'resolutionNotes', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['bookingId', 'customerId', 'technicianId', 'category', 'description', 'status', 'createdAt', 'updatedAt']) &&
                        isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt) &&
                        get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.customerId == request.auth.uid &&
                        incoming().get('technicianId', '') == get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.get('assignedTechnicianId', '');
@@ -771,13 +1015,7 @@ service cloud.firestore {
                        isValidTimestamp(incoming().createdAt) && (
                          isAdmin() ||
                          incoming().recipientId == request.auth.uid ||
-                         ('bookingId' in incoming() &&
-                          isValidId(incoming().bookingId) &&
-                          (get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.customerId == request.auth.uid ||
-                           get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.get('assignedTechnicianId', '') == request.auth.uid) &&
-                          (incoming().recipientId == get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.customerId ||
-                           (get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.get('assignedTechnicianId', '') != '' &&
-                            incoming().recipientId == get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.get('assignedTechnicianId', ''))))
+                         isValidTemplatedBookingNotification(incoming(), request.auth.uid)
                        );
       allow update: if isSignedIn() && isValidId(notificationId) && isValidNotification(incoming()) &&
                        existing().recipientId == request.auth.uid &&

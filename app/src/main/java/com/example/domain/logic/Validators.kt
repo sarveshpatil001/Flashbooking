@@ -1,6 +1,10 @@
 package com.example.domain.logic
 
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
@@ -33,6 +37,12 @@ object Validators {
         flatNumber.trim().isEmpty() || flatNumber.trim().length > 20 -> "Enter your flat number."
         else -> null
     }
+
+    fun isValidPhone(phone: String): Boolean =
+        phone.trim().matches(Regex("^\\+?[0-9][0-9\\- ]{8,13}[0-9]$"))
+
+    fun normalizeUpiRef(raw: String): String =
+        raw.trim().uppercase().replace(Regex("[^A-Z0-9_-]"), "").take(64)
 
     fun validateBookingInput(
         societyId: String,
@@ -137,11 +147,13 @@ object Validators {
         specializations: List<String>,
         experienceText: String,
         commissionText: String,
+        phone: String = "",
     ): String? {
         val exp = experienceText.toIntOrNull()
         val comm = commissionText.toDoubleOrNull()
         return when {
             displayName.trim().length !in 2..80 -> "Technician name must be 2–80 characters."
+            phone.trim().isNotEmpty() && !isValidPhone(phone) -> "Enter a valid 10–15 digit phone number."
             specializations.isEmpty() || specializations.size > 5 -> "Select 1 to 5 specializations."
             exp == null || exp !in 0..60 -> "Experience must be between 0 and 60 years."
             comm == null || !comm.isFinite() || comm < 0.0 || comm > 50.0 -> "Commission must be between 0% and 50%."
@@ -151,6 +163,7 @@ object Validators {
 
     fun validateProfileEdit(displayName: String, phone: String): String? = when {
         displayName.trim().length !in 2..80 -> "Name must be 2–80 characters."
+        phone.trim().isNotEmpty() && !isValidPhone(phone) -> "Enter a valid 10–15 digit phone number."
         phone.trim().length > 20 -> "Phone number must be 20 characters or fewer."
         else -> null
     }
@@ -193,4 +206,66 @@ object GroupDiscountCalculator {
         val rounded = amount.roundToInt()
         return "₹$rounded"
     }
+}
+
+object SlotFormatter {
+    val TIME_WINDOWS: List<String> = listOf(
+        "8 AM – 10 AM",
+        "10 AM – 12 PM",
+        "12 PM – 2 PM",
+        "2 PM – 5 PM",
+        "5 PM – 8 PM",
+    )
+
+    private fun utcMidnightForLocalDay(nowMillis: Long, dayOffset: Int): Long {
+        val local = Calendar.getInstance().apply {
+            timeInMillis = nowMillis
+            add(Calendar.DAY_OF_YEAR, dayOffset)
+        }
+        val utc = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            clear()
+            set(local.get(Calendar.YEAR), local.get(Calendar.MONTH), local.get(Calendar.DAY_OF_MONTH))
+        }
+        return utc.timeInMillis
+    }
+
+    fun todayUtcStartMillis(nowMillis: Long = System.currentTimeMillis()): Long =
+        utcMidnightForLocalDay(nowMillis, 0)
+
+    fun tomorrowUtcMillis(nowMillis: Long = System.currentTimeMillis()): Long =
+        utcMidnightForLocalDay(nowMillis, 1)
+
+    fun formatDate(utcDateMillis: Long): String {
+        val sdf = SimpleDateFormat("EEE, dd MMM", Locale.ENGLISH).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        return sdf.format(Date(utcDateMillis))
+    }
+
+    fun formatSlot(utcDateMillis: Long, window: String): String =
+        "${formatDate(utcDateMillis)} • ${window.trim()}"
+}
+
+const val OFFLINE_QUEUED_MESSAGE = "Saved on device — will sync when online. Avoid submitting again."
+const val OFFLINE_MUTATION_TIMEOUT_MS = 10_000L
+
+sealed interface MutationOutcome {
+    data class Success(val message: String) : MutationOutcome
+    data class QueuedOffline(val message: String) : MutationOutcome
+    data class Failure(val error: Throwable) : MutationOutcome
+}
+
+suspend fun <T> runWithOfflineTimeout(
+    timeoutMs: Long = OFFLINE_MUTATION_TIMEOUT_MS,
+    successMessage: String,
+    queuedMessage: String = OFFLINE_QUEUED_MESSAGE,
+    block: suspend () -> Result<T>,
+): MutationOutcome {
+    val result = kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+        block()
+    } ?: return MutationOutcome.QueuedOffline(queuedMessage)
+    return result.fold(
+        onSuccess = { MutationOutcome.Success(successMessage) },
+        onFailure = { MutationOutcome.Failure(it) },
+    )
 }

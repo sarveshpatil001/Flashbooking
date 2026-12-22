@@ -256,6 +256,7 @@ private fun AuthenticatedFlashbookShell(
             onLogPayment = { mode, ref, amount -> vm.logPayment(liveBooking, amount, mode, ref) },
             onSubmitReview = { rating, comment -> vm.submitReview(liveBooking, rating, comment) },
             onSubmitComplaint = { cat, desc -> vm.submitComplaint(liveBooking, cat, desc) },
+            onConfirmCashReceived = { payment?.let { vm.confirmCashReceived(it) } },
         )
         return
     }
@@ -439,8 +440,8 @@ private fun AuthenticatedFlashbookShell(
                                 vm.createPackage(catId, title, desc, price, reqQuote, mins)
                             },
                             onUpdateCampaignStatus = { camp, st -> vm.updateCampaignStatus(camp, st) },
-                            onEditTechnician = { uid, name, specs, exp, ver, comm ->
-                                vm.upsertTechnicianProfile(uid, name, specs, exp, ver, comm)
+                            onEditTechnician = { uid, name, specs, exp, ver, comm, phone ->
+                                vm.upsertTechnicianProfile(uid, name, specs, exp, ver, comm, phone)
                             },
                         )
                         AppTab.PROFILE -> NotificationsProfileScreen(
@@ -469,11 +470,13 @@ private fun AuthenticatedFlashbookShell(
         val pkgList = (packages as? UiState.Success)?.data.orEmpty()
         val socList = (societies as? UiState.Success)?.data.orEmpty()
         val memList = (memberships as? UiState.Success)?.data.orEmpty()
+        val phone = (userProfile as? UiState.Success)?.data?.phone.orEmpty()
         CreateBookingDialog(
             categories = catList,
             packages = pkgList,
             societies = socList,
             memberships = memList,
+            userPhone = phone,
             initialCategory = bookingInitCategory,
             initialPackage = bookingInitPackage,
             initialCampaign = bookingInitCampaign,
@@ -482,8 +485,13 @@ private fun AuthenticatedFlashbookShell(
                 showCreateBooking = false
                 bookingInitCampaign = null
             },
+            onOpenProfile = {
+                showCreateBooking = false
+                bookingInitCampaign = null
+                currentTab = AppTab.PROFILE
+            },
             onSubmit = { socId, flat, catId, pkgId, slot, issue, reqQuote, discountPercent, campaignId ->
-                vm.createBooking(socId, flat, catId, pkgId, slot, issue, reqQuote, discountPercent, campaignId) {
+                vm.createBooking(socId, flat, catId, pkgId, slot, issue, reqQuote, discountPercent, campaignId, customerPhone = phone) {
                     showCreateBooking = false
                     bookingInitCampaign = null
                     currentTab = AppTab.BOOKINGS

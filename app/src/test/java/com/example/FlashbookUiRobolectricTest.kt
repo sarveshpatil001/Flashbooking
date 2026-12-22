@@ -341,7 +341,7 @@ class FlashbookUiRobolectricTest {
                     onVerifyMembership = { id, st -> verifiedMembership = id to st },
                     onCreatePackage = { _, title, _, _, _, _ -> createdPackageTitle = title },
                     onUpdateCampaignStatus = { c, st -> updatedCampaign = c.id to st },
-                    onEditTechnician = { _, _, _, _, _, comm -> savedCommission = comm },
+                    onEditTechnician = { _, _, _, _, _, comm, _ -> savedCommission = comm },
                 )
             }
         }

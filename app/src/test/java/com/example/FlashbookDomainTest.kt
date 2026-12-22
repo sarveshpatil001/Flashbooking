@@ -2,11 +2,16 @@ package com.example
 
 import com.example.domain.logic.BookingStateMachine
 import com.example.domain.logic.GroupDiscountCalculator
+import com.example.domain.logic.MutationOutcome
 import com.example.domain.logic.QuoteDraftHelper
 import com.example.domain.logic.QuoteLineDraft
+import com.example.domain.logic.SlotFormatter
 import com.example.domain.logic.Validators
+import com.example.domain.logic.runWithOfflineTimeout
 import com.example.domain.model.BookingStatus
 import com.example.domain.model.UserRole
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -139,5 +144,59 @@ class FlashbookDomainTest {
         assertNull(Validators.validateProfileEdit("Sarvesh Patil", ""))
         assertNotNull(Validators.validateProfileEdit("A", "9876543210"))
         assertNotNull(Validators.validateProfileEdit("Sarvesh Patil", "1".repeat(21)))
+    }
+
+    @Test
+    fun `C3 state machine permits customer SCHEDULED cancel and tech REASSIGNMENT_REQUIRED`() {
+        assertTrue(BookingStateMachine.canRolePerform(UserRole.CUSTOMER, BookingStatus.SCHEDULED, BookingStatus.CANCELLED, false))
+        assertFalse(BookingStateMachine.canRolePerform(UserRole.CUSTOMER, BookingStatus.IN_PROGRESS, BookingStatus.CANCELLED, false))
+        assertTrue(BookingStateMachine.canRolePerform(UserRole.TECHNICIAN, BookingStatus.ASSIGNED, BookingStatus.REASSIGNMENT_REQUIRED, true))
+        assertTrue(BookingStateMachine.canRolePerform(UserRole.TECHNICIAN, BookingStatus.SCHEDULED, BookingStatus.REASSIGNMENT_REQUIRED, false))
+        assertFalse(BookingStateMachine.canRolePerform(UserRole.TECHNICIAN, BookingStatus.ASSIGNED, BookingStatus.CANCELLED, false))
+    }
+
+    @Test
+    fun `C4 slot formatter produces valid UTC dates and windows within Firestore bounds`() {
+        val today = SlotFormatter.todayUtcStartMillis(1_766_390_400_000L)
+        val tomorrow = SlotFormatter.tomorrowUtcMillis(1_766_390_400_000L)
+        assertTrue(tomorrow > today)
+        assertEquals(86_400_000L, tomorrow - today)
+        SlotFormatter.TIME_WINDOWS.forEach { window ->
+            val slot = SlotFormatter.formatSlot(tomorrow, window)
+            assertTrue("Slot too short: $slot", slot.length >= 3)
+            assertTrue("Slot too long: $slot", slot.length <= 80)
+            assertTrue("Slot missing window: $slot", slot.endsWith(window))
+        }
+        assertFalse(Validators.isValidPhone("          "))
+        assertFalse(Validators.isValidPhone("----------"))
+        assertTrue(Validators.isValidPhone("+919876543210"))
+    }
+
+    @Test
+    fun `C5 offline timeout returns QueuedOffline instead of Failure`() = runBlocking {
+        val ok = runWithOfflineTimeout(timeoutMs = 200L, successMessage = "Done") {
+            Result.success("id_1")
+        }
+        assertTrue(ok is MutationOutcome.Success)
+        assertEquals("Done", (ok as MutationOutcome.Success).message)
+
+        val queued = runWithOfflineTimeout(timeoutMs = 50L, successMessage = "Done") {
+            delay(300L)
+            Result.success("id_2")
+        }
+        assertTrue(queued is MutationOutcome.QueuedOffline)
+        assertTrue((queued as MutationOutcome.QueuedOffline).message.contains("will sync"))
+
+        val err = runWithOfflineTimeout(timeoutMs = 200L, successMessage = "Done") {
+            Result.failure<String>(IllegalStateException("denied"))
+        }
+        assertTrue(err is MutationOutcome.Failure)
+    }
+
+    @Test
+    fun `C6 normalizeUpiRef strips spaces and punctuation and uppercases`() {
+        assertEquals("UTR123456AB", Validators.normalizeUpiRef("  utr 123456/ab  "))
+        assertEquals("412345678901", Validators.normalizeUpiRef("4123-4567-8901").replace("-", ""))
+        assertEquals("ABCD_12-34", Validators.normalizeUpiRef("abcd_12-34"))
     }
 }

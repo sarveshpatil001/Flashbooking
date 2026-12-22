@@ -98,6 +98,7 @@ class BookingRepository(
     suspend fun createBooking(
         societyId: String,
         flatNumber: String,
+        customerPhone: String,
         categoryId: String,
         packageId: String,
         preferredSlot: String,
@@ -111,19 +112,31 @@ class BookingRepository(
             val uid = requireUserId()
             val error = Validators.validateBookingInput(societyId, flatNumber, preferredSlot, issueSummary)
             require(error == null) { error ?: "Invalid booking input." }
-            val ref = db.collection(path).document()
+            val cleanPhone = customerPhone.trim()
+            require(Validators.isValidPhone(cleanPhone)) { "Add a valid phone number in your Profile before booking." }
+            val clampedDiscount = discountPercent.coerceIn(0.0, 60.0)
+            val isDiscountedCampaign = !campaignId.isNullOrBlank() && clampedDiscount > 0.0
+            val ref = if (isDiscountedCampaign) {
+                db.collection(path).document("${campaignId}_$uid")
+            } else {
+                db.collection(path).document()
+            }
+            if (isDiscountedCampaign && ref.get().await().exists()) {
+                return Result.failure(IllegalStateException("You have already booked this group campaign discount."))
+            }
             val code = Validators.generateBookingCode()
             val payload = mutableMapOf<String, Any>(
                 "bookingCode" to code,
                 "customerId" to uid,
                 "societyId" to societyId,
                 "flatNumber" to flatNumber.trim(),
+                "customerPhone" to cleanPhone,
                 "categoryId" to categoryId,
                 "packageId" to packageId,
                 "status" to BookingStatus.REQUESTED.name,
                 "preferredSlot" to preferredSlot.trim(),
                 "issueSummary" to issueSummary.trim(),
-                "discountPercent" to discountPercent.coerceIn(0.0, 60.0),
+                "discountPercent" to clampedDiscount,
                 "requiresQuoteApproval" to requiresQuoteApproval,
                 "paymentStatus" to PaymentStatus.PENDING.name,
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -162,11 +175,16 @@ class BookingRepository(
         return try {
             val adminUid = requireUserId()
             require(technicianId.isNotBlank()) { "Select a verified technician." }
+            val techSnap = db.collection("technician_profiles").document(technicianId).get().await()
+            val techName = techSnap.getString("displayName").orEmpty().trim().take(80)
+            val techPhone = techSnap.getString("phone").orEmpty().trim().take(20)
             val batch = db.batch()
             batch.update(
                 db.collection("bookings").document(booking.id),
                 mapOf(
                     "assignedTechnicianId" to technicianId,
+                    "technicianName" to techName,
+                    "technicianPhone" to techPhone,
                     "status" to BookingStatus.ASSIGNED.name,
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
@@ -224,13 +242,25 @@ class BookingRepository(
                 booking.status, target.name,
                 "${booking.bookingCode} moved from ${booking.status} to ${target.name}",
             )
-            catalogRepository.sendNotification(
-                recipientId = booking.customerId,
-                title = "${booking.bookingCode}: ${target.label}",
-                message = "Your booking status updated to ${target.label}.",
-                type = "STATUS",
-                bookingId = booking.id,
-            )
+            if (role == UserRole.CUSTOMER && target == BookingStatus.CANCELLED) {
+                if (booking.assignedTechnicianId.isNotBlank()) {
+                    catalogRepository.sendNotification(
+                        recipientId = booking.assignedTechnicianId,
+                        title = "${booking.bookingCode}: Cancelled",
+                        message = "Customer cancelled booking ${booking.bookingCode}.",
+                        type = "STATUS",
+                        bookingId = booking.id,
+                    )
+                }
+            } else if (role != UserRole.CUSTOMER) {
+                catalogRepository.sendNotification(
+                    recipientId = booking.customerId,
+                    title = "${booking.bookingCode}: ${target.label}",
+                    message = "Your booking status updated to ${target.label}.",
+                    type = "STATUS",
+                    bookingId = booking.id,
+                )
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -495,22 +525,41 @@ class BookingRepository(
                 "Payments can only be logged after the service is completed."
             }
             require(amount.isFinite() && amount > 0.0) { "Payment amount must be greater than ₹0." }
-            if (mode == PaymentMode.UPI_REF) {
-                require(referenceCode.trim().length >= 4) { "Enter a valid UPI UTR / reference ID." }
+            val cleanRef = if (mode == PaymentMode.UPI_REF) {
+                Validators.normalizeUpiRef(referenceCode).also {
+                    require(it.length in 4..64) { "Enter a valid UPI UTR / reference ID (4–64 letters/digits)." }
+                }
+            } else {
+                referenceCode.trim().take(80)
             }
             val ref = db.collection("payments").document(booking.id)
             val snap = ref.get().await()
+            val batch = db.batch()
             if (snap.exists()) {
                 val currentStatus = snap.getString("status") ?: PaymentStatus.PENDING.name
                 require(currentStatus == PaymentStatus.PENDING.name) {
                     "Verified or refunded payments cannot be edited."
                 }
+                require(snap.getBoolean("techCashConfirmed") != true) {
+                    "Cash payment has already been confirmed by the technician."
+                }
+                val existingRef = snap.getString("referenceCode").orEmpty()
                 val updates = mutableMapOf<String, Any>(
                     "mode" to mode.name,
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
-                if (referenceCode.trim().isNotEmpty()) updates["referenceCode"] = referenceCode.trim().take(80)
-                ref.update(updates).await()
+                if (cleanRef.isNotEmpty()) updates["referenceCode"] = cleanRef
+                batch.update(ref, updates)
+                if (mode == PaymentMode.UPI_REF && cleanRef != existingRef) {
+                    batch.set(
+                        db.collection("upi_references").document(cleanRef),
+                        mapOf(
+                            "bookingId" to booking.id,
+                            "claimedBy" to uid,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                        )
+                    )
+                }
             } else {
                 val payload = mutableMapOf<String, Any>(
                     "bookingId" to booking.id,
@@ -523,14 +572,47 @@ class BookingRepository(
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
                 if (booking.assignedTechnicianId.isNotBlank()) payload["technicianId"] = booking.assignedTechnicianId
-                if (referenceCode.trim().isNotEmpty()) payload["referenceCode"] = referenceCode.trim().take(80)
-                ref.set(payload).await()
+                if (cleanRef.isNotEmpty()) payload["referenceCode"] = cleanRef
+                batch.set(ref, payload)
+                if (mode == PaymentMode.UPI_REF) {
+                    batch.set(
+                        db.collection("upi_references").document(cleanRef),
+                        mapOf(
+                            "bookingId" to booking.id,
+                            "claimedBy" to uid,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                        )
+                    )
+                }
             }
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun confirmCashReceived(payment: PaymentRecord): Result<Unit> {
+        val path = "payments/${payment.bookingId}"
+        return try {
+            requireUserId()
+            require(payment.parsedMode == PaymentMode.CASH && payment.parsedStatus == PaymentStatus.PENDING) {
+                "Only pending cash payments can be confirmed by the technician."
+            }
+            db.collection("payments").document(payment.bookingId).update(
+                mapOf(
+                    "techCashConfirmed" to true,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }

@@ -50,6 +50,7 @@ data class SocietyMembership(
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
     val parsedStatus: MembershipStatus get() = MembershipStatus.fromRaw(status)
+    val formattedFlat: String get() = "${wing.trim()}-${flatNumber.trim()}"
 }
 
 @Keep
@@ -58,6 +59,7 @@ data class TechnicianProfile(
     @DocumentId val id: String = "",
     val userId: String = "",
     val displayName: String = "",
+    val phone: String = "",
     val specializations: List<String> = emptyList(),
     val experienceYears: Int = 0,
     val verified: Boolean = false,
@@ -106,9 +108,12 @@ data class Booking(
     val customerId: String = "",
     val societyId: String = "",
     val flatNumber: String = "",
+    val customerPhone: String = "",
     val categoryId: String = "",
     val packageId: String = "",
     val assignedTechnicianId: String = "",
+    val technicianName: String = "",
+    val technicianPhone: String = "",
     val campaignId: String = "",
     val status: String = BookingStatus.REQUESTED.name,
     val preferredSlot: String = "",
@@ -219,6 +224,7 @@ data class PaymentRecord(
     val mode: String = PaymentMode.CASH.name,
     val referenceCode: String = "",
     val status: String = PaymentStatus.PENDING.name,
+    val techCashConfirmed: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {

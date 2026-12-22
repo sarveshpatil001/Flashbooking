@@ -25,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Apartment
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.automirrored.outlined.Logout
@@ -34,15 +35,20 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,11 +66,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.logic.GroupDiscountCalculator
+import com.example.domain.logic.SlotFormatter
 import com.example.domain.logic.UiState
 import com.example.domain.logic.Validators
 import com.example.domain.model.Booking
 import com.example.domain.model.GroupBookingCampaign
 import com.example.domain.model.GroupBookingParticipant
+import com.example.domain.model.MembershipStatus
 import com.example.domain.model.NotificationItem
 import com.example.domain.model.ServiceCategory
 import com.example.domain.model.ServicePackage
@@ -144,7 +152,10 @@ fun CustomerHomeScreen(
                         shape = RoundedCornerShape(999.dp),
                     ) {
                         Text(
-                            text = if (activeSociety != null) "${activeSociety.name} • Flat ${primaryMembership?.flatNumber}" else "Nanded, Maharashtra",
+                            text = if (activeSociety != null) {
+                                val badge = if (primaryMembership?.parsedStatus == MembershipStatus.VERIFIED) "Verified" else "Waiting for verification"
+                                "${activeSociety.name} • Flat ${primaryMembership?.formattedFlat} • $badge"
+                            } else "Nanded, Maharashtra",
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -157,7 +168,11 @@ fun CustomerHomeScreen(
                             color = Color.White,
                         )
                         Text(
-                            text = if (activeSociety != null) "Verified AC, plumbing & electrical pros at group rates." else "Link your flat to unlock negotiated group discounts.",
+                            text = when {
+                                activeSociety == null -> "Link your flat to unlock negotiated group discounts."
+                                primaryMembership?.parsedStatus == MembershipStatus.VERIFIED -> "Verified AC, plumbing & electrical pros at group rates."
+                                else -> "Waiting for verification by society admin before booking."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White.copy(alpha = 0.9f),
                         )
@@ -421,15 +436,26 @@ fun GroupCampaignsScreen(
                                             modifier = Modifier.weight(1f).testTag("book_campaign_${camp.id}"),
                                         ) { Text(if (unlocked) "Book (-${camp.discountPercent.toInt()}%)" else "Book Now") }
                                     } else {
-                                        Button(
-                                            onClick = {
-                                                val campFlat = memberships.firstOrNull { it.societyId == camp.societyId }?.flatNumber ?: defaultFlat
-                                                flatInput = campFlat
-                                                joiningCampaign = camp
-                                            },
-                                            enabled = !busy && camp.status == "OPEN",
-                                            modifier = Modifier.weight(1f).testTag("join_campaign_${camp.id}"),
-                                        ) { Text("Join Drive") }
+                                        val campMem = memberships.firstOrNull { it.societyId == camp.societyId }
+                                        val isVerifiedForCamp = campMem?.parsedStatus == MembershipStatus.VERIFIED
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            if (campMem != null && !isVerifiedForCamp) {
+                                                Text(
+                                                    "Waiting for verification",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.secondary,
+                                                )
+                                            }
+                                            Button(
+                                                onClick = {
+                                                    val campFlat = campMem?.formattedFlat ?: defaultFlat
+                                                    flatInput = campFlat
+                                                    joiningCampaign = camp
+                                                },
+                                                enabled = !busy && camp.status == "OPEN" && (campMem == null || isVerifiedForCamp),
+                                                modifier = Modifier.fillMaxWidth().testTag("join_campaign_${camp.id}"),
+                                            ) { Text(if (campMem != null && !isVerifiedForCamp) "Waiting for verification" else "Join Drive") }
+                                        }
                                     }
                                 }
                                 TextButton(
@@ -466,43 +492,58 @@ fun GroupCampaignsScreen(
 
     joiningCampaign?.let { camp ->
         val societyName = societies.firstOrNull { it.id == camp.societyId }?.name ?: "this society"
-        val isMember = memberships.any { it.societyId == camp.societyId }
+        val campMem = memberships.firstOrNull { it.societyId == camp.societyId }
+        val isVerifiedMember = campMem?.parsedStatus == MembershipStatus.VERIFIED
         AlertDialog(
             onDismissRequest = { joiningCampaign = null },
             title = { Text("Join ${camp.title}") },
             text = {
-                if (isMember) {
-                    OutlinedTextField(
-                        value = flatInput,
-                        onValueChange = { flatInput = it },
-                        label = { Text("Wing & Flat No. (e.g. A-402)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                } else {
-                    Text(
-                        "Join $societyName first so your flat is verified for this society group drive.",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                when {
+                    isVerifiedMember -> {
+                        OutlinedTextField(
+                            value = campMem.formattedFlat,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Verified Wing & Flat No.") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    campMem != null -> {
+                        Text(
+                            "Waiting for verification: an admin must verify Wing ${campMem.wing}, Flat ${campMem.flatNumber} in $societyName before you can join this drive.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    else -> {
+                        Text(
+                            "Join $societyName first so your flat is verified for this society group drive.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
                 }
             },
             confirmButton = {
-                if (isMember) {
-                    Button(
-                        onClick = {
-                            if (flatInput.trim().isNotEmpty()) {
-                                onJoinCampaign(camp, flatInput)
+                when {
+                    isVerifiedMember -> {
+                        Button(
+                            onClick = {
+                                onJoinCampaign(camp, campMem.formattedFlat)
                                 joiningCampaign = null
-                            }
-                        },
-                    ) { Text("Confirm") }
-                } else {
-                    Button(
-                        onClick = {
-                            joiningCampaign = null
-                            onOpenJoinSociety()
-                        },
-                    ) { Text("Join Society") }
+                            },
+                        ) { Text("Confirm") }
+                    }
+                    campMem != null -> {
+                        Button(enabled = false, onClick = {}) { Text("Waiting for verification") }
+                    }
+                    else -> {
+                        Button(
+                            onClick = {
+                                joiningCampaign = null
+                                onOpenJoinSociety()
+                            },
+                        ) { Text("Join Society") }
+                    }
                 }
             },
             dismissButton = {
@@ -673,7 +714,11 @@ fun NotificationsProfileScreen(
                             Text(soc?.name ?: "Society", style = MaterialTheme.typography.titleSmall)
                             Text("Wing ${m.wing} • Flat ${m.flatNumber} (${soc?.area.orEmpty()})", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Text(m.parsedStatus.label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
+                        Text(
+                            text = if (m.parsedStatus == MembershipStatus.VERIFIED) "Verified" else "Waiting for verification",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (m.parsedStatus == MembershipStatus.VERIFIED) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary,
+                        )
                     }
                 }
             }
@@ -752,20 +797,23 @@ fun NotificationsProfileScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateBookingDialog(
     categories: List<ServiceCategory>,
     packages: List<ServicePackage>,
     societies: List<Society>,
     memberships: List<SocietyMembership>,
+    userPhone: String = "",
     initialCategory: ServiceCategory?,
     initialPackage: ServicePackage?,
     initialCampaign: GroupBookingCampaign? = null,
     busy: Boolean,
     onDismiss: () -> Unit,
+    onOpenProfile: () -> Unit = {},
     onSubmit: (societyId: String, flat: String, categoryId: String, packageId: String, slot: String, issue: String, requiresQuote: Boolean, discountPercent: Double, campaignId: String?) -> Unit,
 ) {
-    val defaultMembership = memberships.firstOrNull()
+    val defaultMembership = memberships.firstOrNull { it.parsedStatus == MembershipStatus.VERIFIED } ?: memberships.firstOrNull()
     var selectedCategory by remember {
         mutableStateOf(
             if (initialCampaign != null) categories.firstOrNull { it.id == initialCampaign.categoryId } ?: initialCategory ?: categories.firstOrNull()
@@ -789,8 +837,17 @@ fun CreateBookingDialog(
             else societies.firstOrNull { it.id == defaultMembership?.societyId } ?: societies.firstOrNull()
         )
     }
-    var flatNumber by remember { mutableStateOf(defaultMembership?.flatNumber.orEmpty()) }
-    var preferredSlot by remember { mutableStateOf("Tomorrow, 10 AM – 12 PM") }
+    val activeMembership = memberships.firstOrNull { it.societyId == selectedSociety?.id }
+    val isVerifiedMember = activeMembership?.parsedStatus == MembershipStatus.VERIFIED
+    val flatNumber = activeMembership?.formattedFlat.orEmpty()
+    val hasValidPhone = Validators.isValidPhone(userPhone)
+    val todayUtcMillis = remember { SlotFormatter.todayUtcStartMillis() }
+    var selectedDateMillis by remember { mutableStateOf(SlotFormatter.tomorrowUtcMillis()) }
+    var selectedWindow by remember { mutableStateOf(SlotFormatter.TIME_WINDOWS[1]) }
+    var showDatePicker by remember { mutableStateOf(false) }
+    val preferredSlot = remember(selectedDateMillis, selectedWindow) {
+        SlotFormatter.formatSlot(selectedDateMillis, selectedWindow)
+    }
     var issueSummary by remember { mutableStateOf(if (initialCampaign != null) "Group drive: ${initialCampaign.title}" else "") }
     var error by remember { mutableStateOf<String?>(null) }
     val campaignStillMatches = initialCampaign != null &&
@@ -868,19 +925,103 @@ fun CreateBookingDialog(
                         label = { Text("${soc.name} (${soc.area})") },
                     )
                 }
-                OutlinedTextField(
-                    value = flatNumber,
-                    onValueChange = { flatNumber = it; error = null },
-                    label = { Text("Flat / Wing No. (e.g. A-402)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("booking_flat_input"),
-                )
-                OutlinedTextField(
-                    value = preferredSlot,
-                    onValueChange = { preferredSlot = it; error = null },
-                    label = { Text("Preferred Time Slot") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                when {
+                    isVerifiedMember -> {
+                        OutlinedTextField(
+                            value = flatNumber,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Verified Flat / Wing No.") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("booking_flat_input"),
+                        )
+                    }
+                    activeMembership != null -> {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth().testTag("booking_waiting_verification"),
+                        ) {
+                            Text(
+                                "Waiting for verification — an admin must verify Wing ${activeMembership.wing}, Flat ${activeMembership.flatNumber} before you can book.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
+                    else -> {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth().testTag("booking_membership_required"),
+                        ) {
+                            Text(
+                                "Join this society first and wait for admin verification before booking.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
+                }
+                if (hasValidPhone) {
+                    OutlinedTextField(
+                        value = userPhone.trim(),
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Contact Phone") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("booking_phone_readonly"),
+                    )
+                } else {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth().testTag("booking_phone_required"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                "Add a valid phone number in Profile before booking so the technician can reach you.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                            OutlinedButton(
+                                onClick = onOpenProfile,
+                                modifier = Modifier.testTag("booking_open_profile_button"),
+                            ) {
+                                Text("Open Profile")
+                            }
+                        }
+                    }
+                }
+                Text("Preferred Date & Time Window", style = MaterialTheme.typography.labelLarge)
+                OutlinedButton(
+                    onClick = { showDatePicker = true },
+                    modifier = Modifier.fillMaxWidth().testTag("booking_date_picker_button"),
+                ) {
+                    Icon(Icons.Outlined.CalendarToday, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(SlotFormatter.formatDate(selectedDateMillis))
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(SlotFormatter.TIME_WINDOWS) { window ->
+                        FilterChip(
+                            selected = selectedWindow == window,
+                            onClick = { selectedWindow = window; error = null },
+                            label = { Text(window, maxLines = 1) },
+                            modifier = Modifier.testTag("booking_window_${window.replace(" ", "_")}"),
+                        )
+                    }
+                }
+                Text(
+                    text = "Selected slot: $preferredSlot",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("booking_selected_slot"),
                 )
                 OutlinedTextField(
                     value = issueSummary,
@@ -894,12 +1035,13 @@ fun CreateBookingDialog(
         },
         confirmButton = {
             Button(
-                enabled = !busy && selectedCategory != null && selectedPackage != null && selectedSociety != null,
+                enabled = !busy && selectedCategory != null && selectedPackage != null && selectedSociety != null && isVerifiedMember && hasValidPhone,
                 onClick = {
                     val err = Validators.validateBookingInput(
                         selectedSociety?.id.orEmpty(), flatNumber, preferredSlot, issueSummary,
                     )
                     if (err != null) error = err
+                    else if (!hasValidPhone) error = "Add a valid phone number in Profile before booking."
                     else onSubmit(
                         selectedSociety!!.id,
                         flatNumber,
@@ -913,12 +1055,49 @@ fun CreateBookingDialog(
                     )
                 },
                 modifier = Modifier.testTag("confirm_booking_button"),
-            ) { Text("Confirm Booking") }
+            ) {
+                Text(
+                    when {
+                        activeMembership != null && !isVerifiedMember -> "Waiting for verification"
+                        !hasValidPhone -> "Phone required"
+                        else -> "Confirm Booking"
+                    }
+                )
+            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
         },
     )
+
+    if (showDatePicker) {
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = selectedDateMillis,
+            selectableDates = object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean =
+                    utcTimeMillis >= todayUtcMillis
+            },
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let { picked ->
+                            if (picked >= todayUtcMillis) selectedDateMillis = picked
+                        }
+                        showDatePicker = false
+                    },
+                    modifier = Modifier.testTag("booking_date_confirm"),
+                ) { Text("OK") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
+            },
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
 }
 
 @Composable

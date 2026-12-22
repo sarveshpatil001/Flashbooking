@@ -114,9 +114,14 @@ class CampaignRepository(
         return try {
             val campRef = db.collection("group_booking_campaigns").document(campaign.id)
             val partRef = db.collection("group_booking_participants").document(participantId)
+            val discountedBookingRef = db.collection("bookings").document(participantId)
             db.runTransaction { tx ->
                 val partSnap = tx.get(partRef)
                 if (!partSnap.exists()) return@runTransaction null
+                val bookingSnap = tx.get(discountedBookingRef)
+                if (bookingSnap.exists()) {
+                    throw IllegalStateException("You cannot leave this group drive after booking with its discount.")
+                }
                 val campSnap = tx.get(campRef)
                 val currentCount = campSnap.getLong("participantCount") ?: 0L
                 val status = campSnap.getString("status") ?: CampaignStatus.OPEN.name

@@ -1,5 +1,6 @@
 package com.example.data
 
+import com.example.domain.logic.Validators
 import com.example.domain.model.AuditLog
 import com.example.domain.model.MembershipStatus
 import com.example.domain.model.NotificationItem
@@ -147,6 +148,20 @@ class CatalogRepository(private val db: FirebaseFirestore) {
             } else {
                 batch.delete(adminRef)
             }
+            if (role != UserRole.TECHNICIAN) {
+                val techRef = db.collection("technician_profiles").document(targetUid)
+                val techSnap = techRef.get().await()
+                if (techSnap.exists()) {
+                    batch.update(
+                        techRef,
+                        mapOf(
+                            "verified" to false,
+                            "available" to false,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    )
+                }
+            }
             batch.commit().await()
             writeAuditLog(actorUid, UserRole.ADMIN.name, "ROLE_CHANGED", "UserProfile", targetUid, "", role.name, "Updated user role to ${role.name}")
             Result.success(Unit)
@@ -245,23 +260,46 @@ class CatalogRepository(private val db: FirebaseFirestore) {
         val membershipId = "${uid}_$societyId"
         val path = "society_memberships/$membershipId"
         return try {
-            val payload = mapOf(
-                "userId" to uid,
-                "societyId" to societyId,
-                "wing" to wing.trim(),
-                "flatNumber" to flatNumber.trim(),
-                "status" to MembershipStatus.PENDING.name,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp(),
-            )
+            val cleanWing = wing.trim()
+            val cleanFlat = flatNumber.trim()
+            val memRef = db.collection("society_memberships").document(membershipId)
+            val existing = memRef.get().await()
             val batch = db.batch()
-            batch.set(db.collection("society_memberships").document(membershipId), payload)
+            val resultingStatus: String
+            if (existing.exists()) {
+                val oldWing = existing.getString("wing").orEmpty()
+                val oldFlat = existing.getString("flatNumber").orEmpty()
+                val oldStatus = existing.getString("status") ?: MembershipStatus.PENDING.name
+                val changed = oldWing != cleanWing || oldFlat != cleanFlat
+                resultingStatus = if (changed) MembershipStatus.PENDING.name else oldStatus
+                batch.update(
+                    memRef,
+                    mapOf(
+                        "wing" to cleanWing,
+                        "flatNumber" to cleanFlat,
+                        "status" to resultingStatus,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+            } else {
+                resultingStatus = MembershipStatus.PENDING.name
+                val payload = mapOf(
+                    "userId" to uid,
+                    "societyId" to societyId,
+                    "wing" to cleanWing,
+                    "flatNumber" to cleanFlat,
+                    "status" to resultingStatus,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                batch.set(memRef, payload)
+            }
             batch.update(
                 db.collection("users").document(uid),
                 mapOf("activeSocietyId" to societyId, "updatedAt" to FieldValue.serverTimestamp())
             )
             batch.commit().await()
-            writeAuditLog(uid, UserRole.CUSTOMER.name, "SOCIETY_JOINED", "SocietyMembership", membershipId, "", "PENDING", "Joined society flat ${wing.trim()}-${flatNumber.trim()}")
+            writeAuditLog(uid, UserRole.CUSTOMER.name, "SOCIETY_JOINED", "SocietyMembership", membershipId, "", resultingStatus, "Saved society flat $cleanWing-$cleanFlat")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -395,16 +433,22 @@ class CatalogRepository(private val db: FirebaseFirestore) {
         experienceYears: Int,
         verified: Boolean,
         commissionPercent: Double,
+        phone: String = "",
     ): Result<Unit> {
         val path = "technician_profiles/$techUid"
         return try {
             val actorUid = requireUserId()
+            val cleanPhone = phone.trim().take(20)
+            if (cleanPhone.isNotEmpty()) {
+                require(Validators.isValidPhone(cleanPhone)) { "Enter a valid 10–15 digit phone number." }
+            }
             val ref = db.collection("technician_profiles").document(techUid)
             val snap = ref.get().await()
             if (snap.exists()) {
                 ref.update(
                     mapOf(
                         "displayName" to displayName.trim(),
+                        "phone" to cleanPhone,
                         "specializations" to specializations.take(5),
                         "experienceYears" to experienceYears.coerceIn(0, 60),
                         "verified" to verified,
@@ -417,6 +461,7 @@ class CatalogRepository(private val db: FirebaseFirestore) {
                     mapOf(
                         "userId" to techUid,
                         "displayName" to displayName.trim(),
+                        "phone" to cleanPhone,
                         "specializations" to specializations.ifEmpty { listOf("AC") }.take(5),
                         "experienceYears" to experienceYears.coerceIn(0, 60),
                         "verified" to verified,
@@ -447,21 +492,23 @@ class CatalogRepository(private val db: FirebaseFirestore) {
             val snap = ref.get().await()
             if (!snap.exists()) {
                 val safeName = displayName.trim().ifBlank { "Technician" }.take(80).padEnd(2, '_')
-                ref.set(
-                    mapOf(
-                        "userId" to techUid,
-                        "displayName" to safeName,
-                        "specializations" to listOf("AC", "PLUMBING", "ELECTRICAL"),
-                        "experienceYears" to 1,
-                        "verified" to false,
-                        "available" to true,
-                        "ratingAvg" to 0.0,
-                        "completedJobs" to 0,
-                        "commissionPercent" to 15.0,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    )
-                ).await()
+                val userPhone = db.collection("users").document(techUid).get().await()
+                    .getString("phone").orEmpty().trim()
+                val payload = mutableMapOf<String, Any>(
+                    "userId" to techUid,
+                    "displayName" to safeName,
+                    "specializations" to listOf("AC", "PLUMBING", "ELECTRICAL"),
+                    "experienceYears" to 1,
+                    "verified" to false,
+                    "available" to true,
+                    "ratingAvg" to 0.0,
+                    "completedJobs" to 0,
+                    "commissionPercent" to 15.0,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                if (Validators.isValidPhone(userPhone)) payload["phone"] = userPhone
+                ref.set(payload).await()
                 writeAuditLog(actorUid, UserRole.ADMIN.name, "TECH_PROFILE_CREATED", "TechnicianProfile", techUid, "", "UNVERIFIED", "Created technician profile for $safeName")
             }
             Result.success(Unit)
